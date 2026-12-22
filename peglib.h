@@ -9648,6 +9648,11 @@ private:
 
     if (!ret) { return {}; }
 
+    if (!grammar.count(start)) {
+      log_at(log, s, s, "the start rule is undefined.");
+      return {};
+    }
+
     auto &start_rule = grammar[start];
 
     if (auto [rule, msg] = entry_rule_error(grammar, start_rule); rule) {
