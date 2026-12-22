@@ -62,6 +62,16 @@ TEST(GeneralTest, Start_rule_with_ignore_operator_test) {
   EXPECT_FALSE(ret);
 }
 
+TEST(GeneralTest, Grammar_with_only_directives_has_no_start_rule) {
+  parser parser;
+  std::string message;
+  parser.set_logger([&](size_t /*line*/, size_t /*col*/,
+                        const std::string &msg) { message = msg; });
+
+  EXPECT_FALSE(parser.load_grammar("%whitespace <- [ ]*"));
+  EXPECT_EQ("the start rule is undefined.", message);
+}
+
 TEST(GeneralTest, Invalid_UTF8_text_test) {
   std::string s = "a <- '";
   s += static_cast<char>(0xe8); // Make invalid utf8 text...
