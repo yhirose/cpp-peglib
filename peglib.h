@@ -3230,11 +3230,13 @@ public:
       }
       i += len;
       count++;
-      // A match that consumes nothing would usually match the same way again
-      // forever, so it ends the repetition. Loading a grammar checks for such
-      // a repetition, but the check is not exhaustive, and a grammar built
-      // with combinators is never checked.
-      if (len == 0 && max_ == std::numeric_limits<size_t>::max()) { break; }
+      // A match that consumes nothing would match the same way again, so
+      // once the required minimum is met it ends the repetition, whatever its
+      // upper bound. Loading a grammar checks for a nullable repetition
+      // without an upper bound, but the check is not exhaustive, a grammar
+      // built with combinators is never checked, and a bounded repetition
+      // with a huge bound would loop as long as an unbounded one.
+      if (len == 0) { break; }
     }
     return i;
   }

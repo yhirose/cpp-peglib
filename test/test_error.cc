@@ -285,6 +285,34 @@ TEST(InfiniteLoopTest, Empty_match_ends_a_repetition) {
   EXPECT_TRUE(THEN_B.parse("ab").ret);
 }
 
+TEST(InfiniteLoopTest, Bounded_repetition_of_an_empty_match) {
+  // Once the required minimum is met, a nullable element in a bounded
+  // repetition ends the repetition at its first match that consumes nothing,
+  // instead of looping up to a huge upper bound.
+  parser pg(R"(S <- ''{0,1000000000})");
+  ASSERT_TRUE(!!pg);
+  EXPECT_TRUE(pg.parse(""));
+  EXPECT_FALSE(pg.parse("a"));
+
+  // The required minimum is still repeated that many times, even when the
+  // element matches empty.
+  parser pg2(R"(S <- A{3}
+                 A <- 'a'?)");
+  ASSERT_TRUE(!!pg2);
+  size_t values = 0;
+  pg2["S"] = [&](const SemanticValues &vs) { values = vs.size(); };
+  EXPECT_TRUE(pg2.parse(""));
+  EXPECT_EQ(3, values);
+
+  // Past the minimum, only the match that ends the repetition leaves a value.
+  parser pg3(R"(S <- A{0,3}
+                 A <- 'a'?)");
+  ASSERT_TRUE(!!pg3);
+  pg3["S"] = [&](const SemanticValues &vs) { values = vs.size(); };
+  EXPECT_TRUE(pg3.parse(""));
+  EXPECT_EQ(1, values);
+}
+
 // =============================================================================
 // Error Handling Tests
 // =============================================================================
