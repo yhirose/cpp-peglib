@@ -324,6 +324,21 @@ TEST(GrammarBlobTest, RejectsStringPastTheEnd) {
   EXPECT_THROW(GrammarBlob::deserialize(w.b, start), std::runtime_error);
 }
 
+// MAX_OPE_DEPTH is 2048; the innermost operator is the 2048th.
+TEST(GrammarBlobTest, AcceptsOperatorsNestedUpToTheLimit) {
+  auto blob = blob_of("S", [](GrammarBlob::Writer &w) {
+    for (auto i = 0; i < 2047; i++) {
+      w.u8(GrammarBlob::T_Not);
+    }
+    w.u8(GrammarBlob::T_AnyChar);
+  });
+  std::string start;
+  EXPECT_NO_THROW({
+    auto g = GrammarBlob::deserialize(blob, start);
+    EXPECT_TRUE(g != nullptr);
+  });
+}
+
 TEST(GrammarBlobTest, RejectsOperatorsNestedTooDeeply) {
   auto blob = blob_of("S", [](GrammarBlob::Writer &w) {
     for (auto i = 0; i < 100000; i++) {

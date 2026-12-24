@@ -8507,106 +8507,265 @@ struct GrammarBlob {
 
   static std::shared_ptr<Ope> read_ope(Reader &r, Grammar &g,
                                        Definition *owner) {
-    if (r.depth == MAX_OPE_DEPTH)
-      throw std::runtime_error("GrammarBlob: operators nest too deeply");
-    r.depth++;
-    auto se = scope_exit([&]() { r.depth--; });
+    // Read operators with an explicit stack instead of recursion: a corrupt
+    // blob can nest up to MAX_OPE_DEPTH levels, and recursive calls need more
+    // stack than some builds (for example debug or sanitizer builds) have.
+    struct Frame {
+      uint8_t tag = 0;
+      uint32_t n = 0, i = 0;
+      uint64_t mn = 0, mx = 0;
+      bool flag = false;
+      std::string name;
+      std::shared_ptr<Ope> first, second;
+      std::vector<std::shared_ptr<Ope>> v;
+    };
+    const auto base_depth = r.depth;
+    auto restore_depth = scope_exit([&]() { r.depth = base_depth; });
+    std::vector<Frame> stack;
+    std::shared_ptr<Ope> result;
+    bool has_result = false;
 
-    switch (r.u8()) {
-    case T_Sequence: {
-      uint32_t n = r.u32();
-      std::vector<std::shared_ptr<Ope>> v;
-      for (uint32_t i = 0; i < n; i++)
-        v.push_back(read_ope(r, g, owner));
-      return std::make_shared<Sequence>(std::move(v));
-    }
-    case T_Choice: {
-      bool fl = r.u8();
-      uint32_t n = r.u32();
-      std::vector<std::shared_ptr<Ope>> v;
-      for (uint32_t i = 0; i < n; i++)
-        v.push_back(read_ope(r, g, owner));
-      return std::make_shared<PrioritizedChoice>(std::move(v), fl);
-    }
-    case T_Repetition: {
-      uint64_t mn = r.u64(), mx = r.u64();
-      auto o = read_ope(r, g, owner);
-      return std::make_shared<Repetition>(o, mn, mx);
-    }
-    case T_And: return std::make_shared<AndPredicate>(read_ope(r, g, owner));
-    case T_Not: return std::make_shared<NotPredicate>(read_ope(r, g, owner));
-    case T_Dictionary: {
-      bool ic = r.u8();
-      uint32_t n = r.u32();
-      std::vector<std::string> words;
-      for (uint32_t i = 0; i < n; i++)
-        words.push_back(r.str());
-      return std::make_shared<Dictionary>(words, ic);
-    }
-    case T_Literal: {
-      bool ic = r.u8();
-      std::string s = r.str();
-      return std::make_shared<LiteralString>(std::move(s), ic);
-    }
-    case T_CharClass: {
-      bool neg = r.u8(), ic = r.u8();
-      uint32_t n = r.u32();
-      if (n == 0)
-        throw std::runtime_error("GrammarBlob: a character class has no range");
-      std::vector<std::pair<char32_t, char32_t>> ranges;
-      for (uint32_t i = 0; i < n; i++) {
-        auto lo = r.u32(), hi = r.u32();
-        ranges.emplace_back((char32_t)lo, (char32_t)hi);
+    for (;;) {
+      if (!has_result) {
+        if (r.depth == MAX_OPE_DEPTH)
+          throw std::runtime_error("GrammarBlob: operators nest too deeply");
+        r.depth++;
+        auto tag = r.u8();
+        switch (tag) {
+        case T_Sequence: {
+          Frame f;
+          f.tag = tag;
+          f.n = r.u32();
+          if (f.n == 0) {
+            result = std::make_shared<Sequence>(
+                std::vector<std::shared_ptr<Ope>>{});
+            r.depth--;
+            has_result = true;
+          } else {
+            stack.push_back(std::move(f));
+          }
+          break;
+        }
+        case T_Choice: {
+          Frame f;
+          f.tag = tag;
+          f.flag = r.u8();
+          f.n = r.u32();
+          if (f.n == 0) {
+            result = std::make_shared<PrioritizedChoice>(
+                std::vector<std::shared_ptr<Ope>>{}, f.flag);
+            r.depth--;
+            has_result = true;
+          } else {
+            stack.push_back(std::move(f));
+          }
+          break;
+        }
+        case T_Repetition: {
+          Frame f;
+          f.tag = tag;
+          f.mn = r.u64();
+          f.mx = r.u64();
+          stack.push_back(std::move(f));
+          break;
+        }
+        case T_And:
+        case T_Not:
+        case T_CaptureScope:
+        case T_Capture:
+        case T_TokenBoundary:
+        case T_Ignore:
+        case T_Whitespace:
+        case T_Recovery: {
+          Frame f;
+          f.tag = tag;
+          stack.push_back(std::move(f));
+          break;
+        }
+        case T_Dictionary: {
+          bool ic = r.u8();
+          uint32_t n = r.u32();
+          std::vector<std::string> words;
+          for (uint32_t i = 0; i < n; i++)
+            words.push_back(r.str());
+          result = std::make_shared<Dictionary>(words, ic);
+          r.depth--;
+          has_result = true;
+          break;
+        }
+        case T_Literal: {
+          bool ic = r.u8();
+          std::string s = r.str();
+          result = std::make_shared<LiteralString>(std::move(s), ic);
+          r.depth--;
+          has_result = true;
+          break;
+        }
+        case T_CharClass: {
+          bool neg = r.u8(), ic = r.u8();
+          uint32_t n = r.u32();
+          if (n == 0)
+            throw std::runtime_error(
+                "GrammarBlob: a character class has no range");
+          std::vector<std::pair<char32_t, char32_t>> ranges;
+          for (uint32_t i = 0; i < n; i++) {
+            auto lo = r.u32(), hi = r.u32();
+            ranges.emplace_back((char32_t)lo, (char32_t)hi);
+          }
+          result = std::make_shared<CharacterClass>(ranges, neg, ic);
+          r.depth--;
+          has_result = true;
+          break;
+        }
+        case T_Char:
+          result = std::make_shared<Character>((char32_t)r.u32());
+          r.depth--;
+          has_result = true;
+          break;
+        case T_AnyChar:
+          result = std::make_shared<AnyCharacter>();
+          r.depth--;
+          has_result = true;
+          break;
+        case T_BackRef:
+          result = std::make_shared<BackReference>(r.str());
+          r.depth--;
+          has_result = true;
+          break;
+        case T_Reference: {
+          bool im = r.u8();
+          std::string nm = r.str();
+          uint32_t n = r.u32();
+          if (n == 0) {
+            result = std::make_shared<Reference>(
+                g, nm, nullptr, im, std::vector<std::shared_ptr<Ope>>{});
+            r.depth--;
+            has_result = true;
+          } else {
+            Frame f;
+            f.tag = tag;
+            f.flag = im;
+            f.name = std::move(nm);
+            f.n = n;
+            stack.push_back(std::move(f));
+          }
+          break;
+        }
+        case T_Cut:
+          result = std::make_shared<Cut>();
+          r.depth--;
+          has_result = true;
+          break;
+        case T_PrecedenceClimbing: {
+          if (!owner) {
+            throw std::runtime_error(
+                "GrammarBlob: 'precedence' operator outside a rule body");
+          }
+          Frame f;
+          f.tag = tag;
+          stack.push_back(std::move(f));
+          break;
+        }
+        default: throw std::runtime_error("GrammarBlob: bad operator tag");
+        }
+        continue;
       }
-      return std::make_shared<CharacterClass>(ranges, neg, ic);
-    }
-    case T_Char: return std::make_shared<Character>((char32_t)r.u32());
-    case T_AnyChar: return std::make_shared<AnyCharacter>();
-    case T_CaptureScope:
-      return std::make_shared<CaptureScope>(read_ope(r, g, owner));
-    case T_Capture: {
-      auto o = read_ope(r, g, owner);
-      return std::make_shared<Capture>(o, nullptr);
-    }
-    case T_TokenBoundary:
-      return std::make_shared<TokenBoundary>(read_ope(r, g, owner));
-    case T_Ignore: return std::make_shared<Ignore>(read_ope(r, g, owner));
-    case T_BackRef: return std::make_shared<BackReference>(r.str());
-    case T_Reference: {
-      bool im = r.u8();
-      std::string nm = r.str();
-      uint32_t n = r.u32();
-      std::vector<std::shared_ptr<Ope>> args;
-      for (uint32_t i = 0; i < n; i++)
-        args.push_back(read_ope(r, g, owner));
-      return std::make_shared<Reference>(g, nm, nullptr, im, args);
-    }
-    case T_Whitespace:
-      return std::make_shared<Whitespace>(read_ope(r, g, owner));
-    case T_Recovery: return std::make_shared<Recovery>(read_ope(r, g, owner));
-    case T_Cut: return std::make_shared<Cut>();
-    case T_PrecedenceClimbing: {
-      if (!owner) {
-        throw std::runtime_error(
-            "GrammarBlob: 'precedence' operator outside a rule body");
+
+      if (stack.empty())
+        break;
+
+      auto &f = stack.back();
+      switch (f.tag) {
+      case T_Sequence:
+      case T_Choice:
+      case T_Reference: {
+        f.v.push_back(std::move(result));
+        f.i++;
+        if (f.i < f.n) {
+          has_result = false;
+          break;
+        }
+        std::shared_ptr<Ope> o;
+        if (f.tag == T_Sequence) {
+          o = std::make_shared<Sequence>(std::move(f.v));
+        } else if (f.tag == T_Choice) {
+          o = std::make_shared<PrioritizedChoice>(std::move(f.v), f.flag);
+        } else {
+          o = std::make_shared<Reference>(g, f.name, nullptr, f.flag,
+                                          std::move(f.v));
+        }
+        stack.pop_back();
+        r.depth--;
+        result = std::move(o);
+        has_result = true;
+        break;
       }
-      auto atom = read_ope(r, g, owner);
-      auto binop = read_ope(r, g, owner);
-      uint32_t n = r.u32();
-      auto pc = std::make_shared<PrecedenceClimbing>(
-          atom, binop, PrecedenceClimbing::BinOpeInfo{}, *owner);
-      for (uint32_t i = 0; i < n; i++) {
-        std::string key = r.str();
-        auto level = (size_t)r.u64();
-        auto assoc = (char)r.u8();
-        pc->info_[std::move(key)] = std::pair(level, assoc);
+      case T_Repetition: {
+        auto o = std::make_shared<Repetition>(result, f.mn, f.mx);
+        stack.pop_back();
+        r.depth--;
+        result = std::move(o);
+        has_result = true;
+        break;
       }
-      return pc;
+      case T_And:
+      case T_Not:
+      case T_CaptureScope:
+      case T_Capture:
+      case T_TokenBoundary:
+      case T_Ignore:
+      case T_Whitespace:
+      case T_Recovery: {
+        std::shared_ptr<Ope> o;
+        switch (f.tag) {
+        case T_And: o = std::make_shared<AndPredicate>(result); break;
+        case T_Not: o = std::make_shared<NotPredicate>(result); break;
+        case T_CaptureScope:
+          o = std::make_shared<CaptureScope>(result);
+          break;
+        case T_Capture: o = std::make_shared<Capture>(result, nullptr); break;
+        case T_TokenBoundary:
+          o = std::make_shared<TokenBoundary>(result);
+          break;
+        case T_Ignore: o = std::make_shared<Ignore>(result); break;
+        case T_Whitespace: o = std::make_shared<Whitespace>(result); break;
+        case T_Recovery: o = std::make_shared<Recovery>(result); break;
+        default: break;
+        }
+        stack.pop_back();
+        r.depth--;
+        result = std::move(o);
+        has_result = true;
+        break;
+      }
+      case T_PrecedenceClimbing: {
+        if (f.i == 0) {
+          f.first = std::move(result);
+          f.i = 1;
+          has_result = false;
+          break;
+        }
+        f.second = std::move(result);
+        uint32_t n = r.u32();
+        auto pc = std::make_shared<PrecedenceClimbing>(
+            f.first, f.second, PrecedenceClimbing::BinOpeInfo{}, *owner);
+        for (uint32_t i = 0; i < n; i++) {
+          std::string key = r.str();
+          auto level = (size_t)r.u64();
+          auto assoc = (char)r.u8();
+          pc->info_[std::move(key)] = std::pair(level, assoc);
+        }
+        stack.pop_back();
+        r.depth--;
+        result = std::move(pc);
+        has_result = true;
+        break;
+      }
+      default: break;
+      }
     }
-    default: throw std::runtime_error("GrammarBlob: bad operator tag");
-    }
+    return result;
   }
-
   static const uint32_t MAGIC = 0x50454735; // "PEG5"
 
   static std::vector<uint8_t> serialize(const Grammar &g,
