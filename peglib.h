@@ -8307,8 +8307,10 @@ struct GrammarBlob {
     F2_NoWhitespace = 1,
     // A rule stored by name only (see is_given_on_load).
     F2_GivenOnLoad = 2,
+    // The rule limits nesting to a max_depth stored after its messages.
+    F2_MaxDepth = 4,
     // The bits this version reads, which a blob may not go beyond.
-    F2_Known = F2_NoWhitespace | F2_GivenOnLoad,
+    F2_Known = F2_NoWhitespace | F2_GivenOnLoad | F2_MaxDepth,
   };
 
   // Whether a rule with the body `ope` is stored by name only, its body given
@@ -8646,13 +8648,17 @@ struct GrammarBlob {
                       (def.can_be_empty ? F_CanBeEmpty : 0) |
                       (def.disable_action ? F_DisableAction : 0);
       w.u8(flags);
+      const auto limits_depth =
+          def.max_depth != std::numeric_limits<size_t>::max();
       w.u8((def.no_whitespace ? F2_NoWhitespace : 0) |
-           (given_on_load ? F2_GivenOnLoad : 0));
+           (given_on_load ? F2_GivenOnLoad : 0) |
+           (limits_depth ? F2_MaxDepth : 0));
       w.u32((uint32_t)def.params.size());
       for (auto &s : def.params)
         w.str(s);
       w.str(def.ast_name);
       w.str(def.error_message);
+      if (limits_depth) { w.u64(static_cast<uint64_t>(def.max_depth)); }
       if (!given_on_load) { write_ope(w, body); }
     }
     return std::move(w.b);
@@ -8686,6 +8692,17 @@ struct GrammarBlob {
         params.push_back(r.str());
       std::string ast_name = r.str();
       std::string err = r.str();
+      auto max_depth = std::numeric_limits<size_t>::max();
+      if (flags2 & F2_MaxDepth) {
+        auto v = r.u64();
+        if constexpr (sizeof(size_t) < sizeof(uint64_t)) {
+          if (v > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+            throw std::runtime_error("GrammarBlob: rule '" + name +
+                                     "' has a max depth too large for this "
+                                     "platform");
+        }
+        max_depth = static_cast<size_t>(v);
+      }
 
       if (np && !(flags & F_IsMacro))
         throw std::runtime_error("GrammarBlob: rule '" + name +
@@ -8700,6 +8717,7 @@ struct GrammarBlob {
       def.is_left_recursive = flags & F_IsLeftRecursive;
       def.disable_action = flags & F_DisableAction;
       def.no_whitespace = flags2 & F2_NoWhitespace;
+      def.max_depth = max_depth;
       def.params = std::move(params);
       def.ast_name = std::move(ast_name);
       def.error_message = std::move(err);

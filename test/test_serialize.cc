@@ -252,6 +252,30 @@ TEST(GrammarBlobTest, LoadBlobPreservesPackrat) {
   EXPECT_TRUE((*g2)[start2].enablePackratParsing);
 }
 
+// A max_depth that protects the original parser must still protect it after
+// the grammar goes through a blob.
+TEST(GrammarBlobTest, LoadBlobPreservesMaxDepth) {
+  peg::parser p1("S <- '(' S ')' / 'a'");
+  ASSERT_TRUE(!!p1);
+  p1.set_max_depth(3);
+  EXPECT_FALSE(p1.parse("((((a))))"));
+  auto blob = p1.serialize_grammar();
+
+  peg::parser p2;
+  ASSERT_TRUE(p2.load_blob(blob));
+  EXPECT_TRUE(p2.parse("((a))"));
+  EXPECT_FALSE(p2.parse("((((a))))"));
+
+  std::string start;
+  auto g = GrammarBlob::deserialize(blob, start);
+  EXPECT_EQ(3u, (*g)[start].max_depth);
+
+  auto blob2 = p2.serialize_grammar();
+  peg::parser p3;
+  ASSERT_TRUE(p3.load_blob(blob2));
+  EXPECT_FALSE(p3.parse("((((a))))"));
+}
+
 // A blob made without packrat must still let the loaded parser turn it on.
 TEST(GrammarBlobTest, LoadBlobAllowsEnablingPackrat) {
   peg::parser p1(R"(
