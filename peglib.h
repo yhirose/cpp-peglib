@@ -4859,7 +4859,41 @@ public:
 
   Definition(Definition &&rhs)
       : name(std::move(rhs.name)), holder_(std::move(rhs.holder_)) {
-    holder_->outer_ = this;
+    if (holder_) { holder_->outer_ = this; }
+    // Moving a rule hands over what it holds, not just the holder: a rule
+    // built by a function and returned by value keeps its action, its
+    // options and its message. The caches are left to be built again for
+    // this definition, since they refer to rules by address.
+    s_ = rhs.s_;
+    line_ = rhs.line_;
+    predicate = std::move(rhs.predicate);
+    action = std::move(rhs.action);
+    enter = std::move(rhs.enter);
+    leave = std::move(rhs.leave);
+    ignoreSemanticValue = static_cast<bool>(rhs.ignoreSemanticValue);
+    whitespaceOpe = std::move(rhs.whitespaceOpe);
+    wordOpe = std::move(rhs.wordOpe);
+    enablePackratParsing = rhs.enablePackratParsing;
+    is_macro = rhs.is_macro;
+    params = std::move(rhs.params);
+    disable_action = static_cast<bool>(rhs.disable_action);
+    is_left_recursive = rhs.is_left_recursive;
+    can_be_empty = rhs.can_be_empty;
+    tracer_enter = std::move(rhs.tracer_enter);
+    tracer_leave = std::move(rhs.tracer_leave);
+    verbose_trace = rhs.verbose_trace;
+    tracer_start = std::move(rhs.tracer_start);
+    tracer_end = std::move(rhs.tracer_end);
+    error_message = std::string(rhs.error_message);
+    no_ast_opt = rhs.no_ast_opt;
+    no_whitespace = static_cast<bool>(rhs.no_whitespace);
+    ast_name = std::move(rhs.ast_name);
+    ast_node_name = std::move(rhs.ast_node_name);
+    ast_node_tag = rhs.ast_node_tag;
+    eoi_check = rhs.eoi_check;
+    max_depth = rhs.max_depth;
+    collect_packrat_stats = rhs.collect_packrat_stats;
+    packrat_stats_ = std::move(rhs.packrat_stats_);
   }
 
   Definition(const std::shared_ptr<Ope> &ope)

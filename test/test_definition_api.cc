@@ -161,6 +161,47 @@ TEST(DefinitionApiTest, Moved_definition_takes_over_the_rule) {
   EXPECT_FALSE(s.parse("abd").ret);
 }
 
+TEST(DefinitionApiTest, Moved_definition_keeps_its_settings) {
+  Definition d;
+  d <= seq(lit("a"), lit("b"));
+  bool action_called = false;
+  d = [&](const SemanticValues &) { action_called = true; };
+  bool predicate_called = false;
+  d.predicate = [&](const SemanticValues &, const std::any &, std::string &,
+                    std::any &) {
+    predicate_called = true;
+    return true;
+  };
+  d.s_ = "source";
+  d.line_ = {2, 3};
+  d.error_message = "custom message";
+  d.max_depth = 7;
+  d.eoi_check = false;
+  d.no_ast_opt = true;
+  d.no_whitespace = true;
+  d.ast_name = "NODE";
+  d.ast_node_name = "NODE";
+  d.ast_node_tag = 42;
+
+  Definition m(std::move(d));
+  EXPECT_EQ("custom message", m.error_message);
+  EXPECT_EQ(7u, m.max_depth);
+  EXPECT_FALSE(m.eoi_check);
+  EXPECT_TRUE(m.no_ast_opt);
+  EXPECT_TRUE(m.no_whitespace);
+  EXPECT_EQ("NODE", m.ast_name);
+  EXPECT_EQ("NODE", m.ast_node_name);
+  EXPECT_EQ(42u, m.ast_node_tag);
+  EXPECT_EQ(std::string("source"), m.s_);
+  EXPECT_EQ((std::pair<size_t, size_t>{2, 3}), m.line_);
+  EXPECT_TRUE(m.action);
+  EXPECT_TRUE(m.predicate);
+  EXPECT_TRUE(m.parse("abc").ret); // eoi_check is off, so "c" may follow
+  EXPECT_TRUE(action_called);
+  EXPECT_TRUE(predicate_called);
+  EXPECT_FALSE(m.parse("x").ret);
+}
+
 // --- Action and Predicate copy ---
 
 TEST(DefinitionApiTest, Action_is_copyable) {
