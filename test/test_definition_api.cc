@@ -161,6 +161,78 @@ TEST(DefinitionApiTest, Moved_definition_takes_over_the_rule) {
   EXPECT_FALSE(s.parse("abd").ret);
 }
 
+TEST(DefinitionApiTest, Moved_definition_keeps_its_settings) {
+  auto calls = 0;
+  std::vector<Definition> rules;
+  for (auto i = 0; i < 3; i++) {
+    Definition rule;
+    rule <= lit("a");
+    rule = [&](const SemanticValues &) { calls++; };
+    rule.predicate = [](const SemanticValues &vs, const std::any &,
+                        std::string &) { return vs.sv() == "a"; };
+    rule.eoi_check = false;
+    rule.max_depth = 7;
+    rule.error_message = "message";
+    rules.push_back(std::move(rule));
+  }
+  for (const auto &rule : rules) {
+    EXPECT_TRUE(rule.parse("ab").ret);
+    EXPECT_TRUE(rule.predicate);
+    EXPECT_EQ(7u, rule.max_depth);
+    EXPECT_EQ("message", rule.error_message);
+  }
+  EXPECT_EQ(3, calls);
+}
+
+TEST(DefinitionApiTest, Moved_definition_builds_its_ast_nodes) {
+  for (auto collapse : {false, true}) {
+    std::vector<Definition> rules;
+    {
+      Definition word;
+      word.name = "WORD";
+      word <= tok(oom(cls("a-z")));
+      add_ast_action(word, collapse);
+      rules.push_back(std::move(word));
+    }
+    rules.reserve(2);
+    {
+      Definition list;
+      list.name = "LIST";
+      list <= seq(rules[0], zom(seq(chr(','), rules[0])));
+      add_ast_action(list, collapse);
+      rules.push_back(std::move(list));
+    }
+
+    std::shared_ptr<Ast> ast;
+    ASSERT_TRUE(rules[1].parse_and_get_value("ab,cd", ast).ret);
+    EXPECT_EQ("+ LIST\n  - WORD (ab)\n  - WORD (cd)\n", ast_to_s(ast));
+    ASSERT_TRUE(rules[1].parse_and_get_value("ab", ast).ret);
+    EXPECT_EQ(collapse ? "- LIST[WORD] (ab)\n" : "+ LIST\n  - WORD (ab)\n",
+              ast_to_s(ast));
+  }
+}
+
+TEST(DefinitionApiTest, Moved_definition_folds_by_precedence) {
+  Definition num, op, expr;
+  num <= tok(cls("0-9"));
+  num = [](const SemanticValues &vs) { return vs.token_to_number<int>(); };
+  op <= tok(cls("+*"));
+  op = [](const SemanticValues &vs) { return vs.token(); };
+  expr <= pre(num, op, {{"+", {1, 'L'}}, {"*", {2, 'L'}}}, expr);
+  expr.disable_action = true; // the fold calls it
+
+  // Set after the move, so that only the rule moved to has it.
+  Definition moved(std::move(expr));
+  moved = [](const SemanticValues &vs) {
+    auto a = std::any_cast<int>(vs[0]);
+    auto b = std::any_cast<int>(vs[2]);
+    return std::any_cast<std::string_view>(vs[1]) == "+" ? a + b : a * b;
+  };
+  auto val = 0;
+  EXPECT_TRUE(moved.parse_and_get_value("2+3*4", val).ret);
+  EXPECT_EQ(14, val);
+}
+
 // --- Action and Predicate copy ---
 
 TEST(DefinitionApiTest, Action_is_copyable) {

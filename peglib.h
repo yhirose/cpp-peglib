@@ -747,6 +747,7 @@ inline constexpr unsigned int operator""_(const char *s, size_t l) {
  */
 class Context;
 class Definition;
+class Holder;
 class CharacterClass;
 
 struct SemanticValues : protected std::vector<std::any> {
@@ -1050,12 +1051,12 @@ public:
   // An AST action builds a node, held as `node_type`, from the values alone
   // (a token rule's node from its token, not reading the values), so a parse
   // need not run it where nothing reads the node. One that add_ast_action
-  // made, for the rule `made_for`, can also be left out: the match is
+  // made, for the rule `made_for` holds, can also be left out: the match is
   // recorded instead, and `materialize` builds its node, as the action would
   // have, when a callback is about to read it or the parse returns it.
   struct AstAction {
     const std::type_info *node_type = nullptr;
-    const Definition *made_for = nullptr;
+    const Holder *made_for = nullptr;
     bool collapse = false;
     std::any (*materialize)(Context &c, uint32_t record,
                             bool observed) = nullptr;
@@ -1068,7 +1069,7 @@ public:
     note_rule_change();
   }
   template <typename Node>
-  void declare_ast_action(bool collapse, const Definition &made_for,
+  void declare_ast_action(bool collapse, const Holder &made_for,
                           std::any (*materialize)(Context &, uint32_t, bool)) {
     ast_ = {&typeid(Node), &made_for, collapse, materialize};
     note_rule_change();
@@ -1205,7 +1206,6 @@ serialized(std::function<R(A...)> f,
  * ErrorInfo
  */
 class Definition;
-class Holder;
 class Reference;
 class PrioritizedChoice;
 struct FirstSet;
@@ -3762,10 +3762,7 @@ public:
 
   PrecedenceClimbing(const std::shared_ptr<Ope> &atom,
                      const std::shared_ptr<Ope> &binop, const BinOpeInfo &info,
-                     const Definition &rule)
-      : atom_(atom), binop_(binop), info_(info), rule_(rule),
-        repetition_(std::make_shared<Sequence>(
-            atom, Repetition::zom(std::make_shared<Sequence>(binop, atom)))) {}
+                     const Definition &rule);
 
   size_t parse_core(const char *s, size_t n, SemanticValues &vs, Context &c,
                     std::any &dt) const override;
@@ -3775,7 +3772,7 @@ public:
   const std::shared_ptr<Ope> atom_;
   const std::shared_ptr<Ope> binop_;
   BinOpeInfo info_;
-  const Definition &rule_;
+  const Holder &holder_; // of the rule whose body this is
   // `atom (binop atom)*`, the repetition this parses, which is what the
   // analyses of a grammar look at.
   const std::shared_ptr<Ope> repetition_;
@@ -4844,7 +4841,58 @@ inline std::mutex &analysis_mutex() {
   return mutex;
 }
 
-class Definition {
+// What a rule carries along when it moves. What is worked out for a rule at its
+// address stays in Definition.
+struct RuleSettings {
+  std::string name;
+  const char *s_ = nullptr;
+  std::pair<size_t, size_t> line_ = {1, 1};
+
+  Predicate predicate;
+
+  Action action;
+  RuleCallback<void(const Context &c, const char *s, size_t n, std::any &dt)>
+      enter;
+  RuleCallback<void(const Context &c, const char *s, size_t n, size_t matchlen,
+                    std::any &value, std::any &dt)>
+      leave;
+  RuleFlag ignoreSemanticValue;
+  std::shared_ptr<Ope> whitespaceOpe;
+  std::shared_ptr<Ope> wordOpe;
+  bool enablePackratParsing = false;
+  bool is_macro = false;
+  std::vector<std::string> params;
+  RuleFlag disable_action;
+  bool is_left_recursive = false;
+  bool can_be_empty = false;
+
+  TracerEnter tracer_enter;
+  TracerLeave tracer_leave;
+  bool verbose_trace = false;
+  TracerStartOrEnd tracer_start;
+  TracerStartOrEnd tracer_end;
+
+  RuleMessage error_message;
+  bool no_ast_opt = false;
+  RuleFlag no_whitespace; // Disable %whitespace skipping inside this rule
+                          // (like a token boundary, without capturing)
+  std::string ast_name; // When non-empty, AST nodes produced by this rule carry
+                        // this name/tag instead of the rule's own name
+  // Fixed by add_ast_action when it attaches the AST action, which gives its
+  // nodes this name and tag.
+  std::string ast_node_name;
+  unsigned int ast_node_tag = 0;
+
+  bool eoi_check = true;
+
+  // The deepest that rule matches may nest in a parse from this rule.
+  size_t max_depth = std::numeric_limits<size_t>::max();
+
+  // Collects packrat_stats_ (optional, for profiling).
+  mutable bool collect_packrat_stats = false;
+};
+
+class Definition : public RuleSettings {
 public:
   struct Result {
     bool ret;
@@ -4858,13 +4906,14 @@ public:
   // A rule is referred to by address, so it cannot be copied: a copy would
   // share the holder and leave it pointing at whichever of the two goes away
   // first. Take a reference instead (`auto &rule = parser["A"]`). Moving one
-  // hands the holder over, for a rule built and returned by value.
+  // hands the holder and the settings over, for a rule built and returned by
+  // value.
   Definition(const Definition &) = delete;
   Definition &operator=(const Definition &) = delete;
   Definition &operator=(Definition &&) = delete;
 
   Definition(Definition &&rhs)
-      : name(std::move(rhs.name)), holder_(std::move(rhs.holder_)) {
+      : RuleSettings(std::move(rhs)), holder_(std::move(rhs.holder_)) {
     holder_->outer_ = this;
   }
 
@@ -5017,6 +5066,9 @@ public:
 
   std::shared_ptr<Ope> get_core_operator() const { return holder_->ope_; }
 
+  // Stays where it is when the rule moves, and leads to the rule.
+  const Holder &holder() const { return *holder_; }
+
   bool is_token() const {
     std::call_once(is_token_init_, [this]() {
       is_token_ = TokenChecker::is_token(*get_core_operator());
@@ -5035,60 +5087,16 @@ public:
     return tag_;
   }
 
-  std::string name;
-  const char *s_ = nullptr;
-  std::pair<size_t, size_t> line_ = {1, 1};
-
-  Predicate predicate;
-
   size_t id = 0;
   // The analysis found to index this rule last (see Context::has_id).
   mutable std::atomic<uint64_t> indexed_by_{0};
-  Action action;
-  RuleCallback<void(const Context &c, const char *s, size_t n, std::any &dt)>
-      enter;
-  RuleCallback<void(const Context &c, const char *s, size_t n, size_t matchlen,
-                    std::any &value, std::any &dt)>
-      leave;
-  RuleFlag ignoreSemanticValue;
-  std::shared_ptr<Ope> whitespaceOpe;
-  std::shared_ptr<Ope> wordOpe;
-  bool enablePackratParsing = false;
-  bool is_macro = false;
-  std::vector<std::string> params;
-  RuleFlag disable_action;
-  bool is_left_recursive = false;
-  bool can_be_empty = false;
   // The bytes a match of this rule can start with: any, unless it fails on
   // other bytes and they are known (set up with the first sets).
   std::bitset<256> start_bytes = std::bitset<256>().set();
   // The first set of the rule's operator.
   FirstSet first_set;
 
-  TracerEnter tracer_enter;
-  TracerLeave tracer_leave;
-  bool verbose_trace = false;
-  TracerStartOrEnd tracer_start;
-  TracerStartOrEnd tracer_end;
-
-  RuleMessage error_message;
-  bool no_ast_opt = false;
-  RuleFlag no_whitespace; // Disable %whitespace skipping inside this rule
-                          // (like a token boundary, without capturing)
-  std::string ast_name; // When non-empty, AST nodes produced by this rule carry
-                        // this name/tag instead of the rule's own name
-  // Fixed by add_ast_action when it attaches the AST action, which gives its
-  // nodes this name and tag.
-  std::string ast_node_name;
-  unsigned int ast_node_tag = 0;
-
-  bool eoi_check = true;
-
-  // The deepest that rule matches may nest in a parse from this rule.
-  size_t max_depth = std::numeric_limits<size_t>::max();
-
-  // Per-rule packrat stats (optional, for profiling)
-  mutable bool collect_packrat_stats = false;
+  // Per-rule packrat stats (see collect_packrat_stats)
   mutable std::vector<Context::PackratStats> packrat_stats_;
 
 private:
@@ -6320,7 +6328,7 @@ inline std::any Context::record_ast(const Definition &rule,
   record.length = static_cast<uint32_t>(vs.sv().size());
   record.choice = static_cast<uint32_t>(vs.choice());
 
-  if (ast.made_for->is_token()) {
+  if (ast.made_for->outer_->is_token()) {
     auto token = vs.token();
     record.rule |= AstRecord::kToken;
     record.a = static_cast<uint32_t>(token.data() - s);
@@ -6531,11 +6539,20 @@ inline size_t BackReference::parse_core(const char *s, size_t n,
   return kFail;
 }
 
+inline PrecedenceClimbing::PrecedenceClimbing(const std::shared_ptr<Ope> &atom,
+                                              const std::shared_ptr<Ope> &binop,
+                                              const BinOpeInfo &info,
+                                              const Definition &rule)
+    : atom_(atom), binop_(binop), info_(info), holder_(rule.holder()),
+      repetition_(std::make_shared<Sequence>(
+          atom, Repetition::zom(std::make_shared<Sequence>(binop, atom)))) {}
+
 inline size_t PrecedenceClimbing::parse_core(const char *s, size_t n,
                                              SemanticValues &vs, Context &c,
                                              std::any &dt) const {
   auto operand_missing = false;
-  if (!rule_.is_macro || rule_.is_left_recursive) {
+  const auto &rule = *holder_.outer_;
+  if (!rule.is_macro || rule.is_left_recursive) {
     return parse_expression(s, n, vs, c, dt, 0, operand_missing);
   }
 
@@ -6567,6 +6584,7 @@ inline size_t PrecedenceClimbing::parse_in_scope(SemanticValues &vs, Context &c,
 inline size_t PrecedenceClimbing::parse_expression(
     const char *s, size_t n, SemanticValues &vs, Context &c, std::any &dt,
     size_t min_prec, bool &operand_missing) const {
+  const auto &rule = *holder_.outer_;
   auto len = atom_->parse(s, n, vs, c, dt);
   if (fail(len)) { return len; }
 
@@ -6609,7 +6627,7 @@ inline size_t PrecedenceClimbing::parse_expression(
     // its own. It nests the way a rule match does, so it counts as one: a
     // chain of right-associative operators is as deep as it is long.
     auto rhs_len = parse_in_scope(vs, c, [&](SemanticValues &rhs) {
-      auto nesting = c.nest(s + i, rule_);
+      auto nesting = c.nest(s + i, rule);
       return parse_expression(s + i, n - i, rhs, c, dt, next_min_prec,
                               operand_missing);
     });
@@ -6629,20 +6647,20 @@ inline size_t PrecedenceClimbing::parse_expression(
     // fold with its own tag, as Holder::reduce hands it over. After a
     // recovered error no value is built, as for a rule.
     std::any val;
-    auto tag = rule_.tag();
+    auto tag = rule.tag();
     if (!c.recovered) {
-      if (rule_.action) {
+      if (rule.action) {
         // As Holder::parse_core sets them for a rule whose body is no choice
         vs.sv_ = std::string_view(s, i);
-        vs.name_ = &rule_.name;
+        vs.name_ = &rule.name;
         vs.choice_count_ = 0;
         vs.choice_ = 0;
         static const std::any empty_predicate_data;
-        if (c.records(rule_.action)) {
-          val = c.record_ast(rule_, vs);
+        if (c.records(rule.action)) {
+          val = c.record_ast(rule, vs);
         } else {
           c.observe(vs);
-          val = rule_.action(vs, dt, empty_predicate_data);
+          val = rule.action(vs, dt, empty_predicate_data);
         }
       } else if (!vs.empty()) {
         val = std::move(vs[0]);
@@ -8188,7 +8206,7 @@ inline void ReplaceParameters::visit(PrecedenceClimbing &ope) {
   auto atom = resolve(ope.atom_);
   auto binop = resolve(ope.binop_);
   if (atom != ope.atom_ || binop != ope.binop_) {
-    resolved_ = pre(atom, binop, ope.info_, ope.rule_);
+    resolved_ = pre(atom, binop, ope.info_, *ope.holder_.outer_);
   }
 }
 
@@ -10171,7 +10189,7 @@ std::any materialize_ast(Context &c, uint32_t record, bool observed) {
     }
 
     const auto &rule = c.ast_rule(step.record);
-    const auto &made_for = *rule.action.ast_action().made_for;
+    const auto &made_for = *rule.action.ast_action().made_for->outer_;
     if (kind == AstRecord::Kind::token) {
       built.push_back(
           make_ast_token<T>(made_for, c.path, c.line_info(c.s + r.position),
@@ -10206,7 +10224,9 @@ template <typename T = Ast>
 void add_ast_action(Definition &rule, bool collapse = false) {
   rule.ast_node_name = rule.node_name();
   rule.ast_node_tag = str2tag(rule.ast_node_name);
-  rule.action = [&rule, collapse](const SemanticValues &vs) {
+  const auto &holder = rule.holder();
+  rule.action = [&holder, collapse](const SemanticValues &vs) {
+    const auto &rule = *holder.outer_;
     auto position = static_cast<size_t>(std::distance(vs.ss, vs.sv().data()));
     auto length = vs.sv().length();
 
@@ -10231,7 +10251,7 @@ void add_ast_action(Definition &rule, bool collapse = false) {
                             length, vs.choice_count(), vs.choice());
   };
   rule.action.template declare_ast_action<std::shared_ptr<T>>(
-      collapse, rule, &materialize_ast<T>);
+      collapse, holder, &materialize_ast<T>);
 }
 
 #define PEG_EXPAND(...) __VA_ARGS__
