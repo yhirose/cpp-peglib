@@ -496,19 +496,25 @@ inline std::string to_upper(std::string s) {
  *  token_to_number_ - This function should be removed eventually
  *---------------------------------------------------------------------------*/
 
-template <typename T> T token_to_number_(std::string_view sv) {
-  T n = 0;
+// Returns false when `sv` does not start with a number that fits in T.
+template <typename T> bool read_number_(std::string_view sv, T &n) {
 #if __has_include(<charconv>)
   if constexpr (!std::is_floating_point<T>::value) {
-    std::from_chars(sv.data(), sv.data() + sv.size(), n);
+    return std::from_chars(sv.data(), sv.data() + sv.size(), n).ec ==
+           std::errc();
 #else
   if constexpr (false) {
 #endif
   } else {
     auto s = std::string(sv);
     std::istringstream ss(s);
-    ss >> n;
+    return bool(ss >> n);
   }
+}
+
+template <typename T> T token_to_number_(std::string_view sv) {
+  T n = 0;
+  read_number_(sv, n);
   return n;
 }
 
@@ -9393,7 +9399,12 @@ private:
       }
     };
     g["Number"] = [](const SemanticValues &vs) {
-      return vs.token_to_number<size_t>();
+      size_t n = 0;
+      if (!read_number_(vs.token(), n)) {
+        throw SyntaxErrorException("repetition count is out of range...",
+                                   vs.line_info());
+      }
+      return n;
     };
 
     g["CapScope"].enter = [](const Context & /*c*/, const char * /*s*/,

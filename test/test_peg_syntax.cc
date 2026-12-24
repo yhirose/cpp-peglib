@@ -549,6 +549,32 @@ TEST(GrammarRejectionTest, Reject_out_of_order_class_range) {
   EXPECT_EQ("character range is out of order...", message);
 }
 
+TEST(GrammarRejectionTest, Reject_out_of_range_repetition_count) {
+  const auto largest = std::to_string(std::numeric_limits<size_t>::max());
+  const auto too_large = largest + "0";
+  const std::vector<std::pair<std::string, size_t>> cases = {
+      {too_large, 10},        {too_large + ",", 10},  {"," + too_large, 11},
+      {"2," + too_large, 12}, {too_large + ",2", 10},
+  };
+  for (const auto &[range, expected_col] : cases) {
+    parser pg;
+    size_t col = 0;
+    std::string message;
+    pg.set_logger([&](size_t, size_t c, const std::string &msg) {
+      col = c;
+      message = msg;
+    });
+    EXPECT_FALSE(pg.load_grammar("S <- 'a'{" + range + "}")) << range;
+    EXPECT_EQ("repetition count is out of range...", message) << range;
+    EXPECT_EQ(expected_col, col) << range;
+  }
+
+  parser pg("S <- 'a'{2," + largest + "}");
+  ASSERT_TRUE(!!pg);
+  EXPECT_FALSE(pg.parse("a"));
+  EXPECT_TRUE(pg.parse("aaa"));
+}
+
 TEST(PredefinedClassTest, Posix_class_names) {
   parser pg("S <- [[:alpha:][:^digit:]]+ !.");
   ASSERT_TRUE(!!pg);
