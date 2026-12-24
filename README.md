@@ -1108,7 +1108,8 @@ Notes:
   body is code. Give the same rules again to `load_blob(blob, rules)`, as
   below.
 - Grammars that use a named capture (`$name<...>`) or a `usr` operator inside
-  a rule body are not serializable (`serialize_grammar()` throws).
+  a rule body, or that nest operators more than 256 deep, are not serializable
+  (`serialize_grammar()` throws).
 - `load_blob()` returns `false` on a bad or incompatible blob, or when `rules`
   lacks a rule the blob stores by name or gives it as other than a `usr`
   operator, and passes the reason to the logger set with `set_logger`.

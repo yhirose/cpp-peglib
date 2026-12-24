@@ -335,6 +335,38 @@ TEST(GrammarBlobTest, RejectsOperatorsNestedTooDeeply) {
   EXPECT_THROW(GrammarBlob::deserialize(blob, start), std::runtime_error);
 }
 
+TEST(GrammarBlobTest, NestingLimitIsTheSameOnSaveAndLoad) {
+  auto nested = [](size_t depth) {
+    auto ope = dot();
+    for (size_t i = 1; i < depth; i++) {
+      ope = npd(ope);
+    }
+    return ope;
+  };
+  auto written = [](size_t depth) {
+    return blob_of("S", [&](GrammarBlob::Writer &w) {
+      for (size_t i = 1; i < depth; i++) {
+        w.u8(GrammarBlob::T_Not);
+      }
+      w.u8(GrammarBlob::T_AnyChar);
+    });
+  };
+  const auto limit = GrammarBlob::MAX_OPE_DEPTH;
+  std::string start;
+
+  Grammar deepest;
+  deepest["S"] <= nested(limit);
+  EXPECT_NO_THROW(
+      GrammarBlob::deserialize(GrammarBlob::serialize(deepest, "S"), start));
+  EXPECT_NO_THROW(GrammarBlob::deserialize(written(limit), start));
+
+  Grammar too_deep;
+  too_deep["S"] <= nested(limit + 1);
+  EXPECT_THROW(GrammarBlob::serialize(too_deep, "S"), std::runtime_error);
+  EXPECT_THROW(GrammarBlob::deserialize(written(limit + 1), start),
+               std::runtime_error);
+}
+
 TEST(GrammarBlobTest, RejectsTrailingBytes) {
   auto blob = blob_of("S", write_literal_a);
   blob.push_back(0);

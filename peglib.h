@@ -8360,8 +8360,23 @@ struct GrammarBlob {
     return it->second;
   }
 
+  // Far deeper than grammars nest their operators, and shallow enough that
+  // reading an operator cannot exhaust the stack of a thread that has 1 MB.
+  static constexpr size_t MAX_OPE_DEPTH = 256;
+
+  // One operator deeper until the result goes out of scope. Both saving and
+  // loading count, so that a grammar that nests too deeply fails when it is
+  // saved, not when it is loaded.
+  static auto nest(size_t &depth) {
+    if (depth == MAX_OPE_DEPTH)
+      throw std::runtime_error("GrammarBlob: operators nest too deeply");
+    depth++;
+    return scope_exit([&depth]() { depth--; });
+  }
+
   struct Writer {
     std::vector<uint8_t> b;
+    size_t depth = 0; // of nested operators
     void u8(uint8_t v) { b.push_back(v); }
     void u32(uint32_t v) {
       for (int i = 0; i < 4; i++)
@@ -8379,6 +8394,7 @@ struct GrammarBlob {
 
   static void write_ope(Writer &w, const std::shared_ptr<Ope> &o) {
     assert(o);
+    auto nesting = nest(w.depth);
     OpeWriter vis(w);
     o->accept(vis);
   }
@@ -8498,7 +8514,7 @@ struct GrammarBlob {
 
   struct Reader {
     const uint8_t *p, *end;
-    size_t depth = 0; // how deeply read_ope has nested
+    size_t depth = 0; // of nested operators
     uint8_t u8() {
       if (p >= end)
         throw std::runtime_error("GrammarBlob: unexpected end of blob");
@@ -8526,17 +8542,9 @@ struct GrammarBlob {
     }
   };
 
-  // Deeper than a grammar loaded from text can nest its operators (about a
-  // thousand levels), and shallow enough that a corrupt blob cannot exhaust
-  // the stack.
-  static constexpr size_t MAX_OPE_DEPTH = 2048;
-
   static std::shared_ptr<Ope> read_ope(Reader &r, Grammar &g,
                                        Definition *owner) {
-    if (r.depth == MAX_OPE_DEPTH)
-      throw std::runtime_error("GrammarBlob: operators nest too deeply");
-    r.depth++;
-    auto se = scope_exit([&]() { r.depth--; });
+    auto nesting = nest(r.depth);
 
     switch (r.u8()) {
     case T_Sequence: {
@@ -10459,9 +10467,9 @@ public:
   // Semantic callbacks are not included. A rule whose body is a `User`
   // operator, such as one given in `Rules`, is stored by name only, so
   // load_blob() needs its body again. Throws if the grammar is not
-  // serializable (a `User` operator inside a rule body, or a Capture with a
-  // match action). Without a loaded grammar the blob is empty, which
-  // load_blob() rejects.
+  // serializable (a `User` operator inside a rule body, a Capture with a match
+  // action, or operators that nest more than 256 deep). Without a loaded
+  // grammar the blob is empty, which load_blob() rejects.
   std::vector<uint8_t> serialize_grammar() const {
     if (grammar_ == nullptr) { return {}; }
     return GrammarBlob::serialize(*grammar_, start_);
