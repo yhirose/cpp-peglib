@@ -549,6 +549,21 @@ TEST(GrammarRejectionTest, Reject_out_of_order_class_range) {
   EXPECT_EQ("character range is out of order...", message);
 }
 
+TEST(GrammarRejectionTest, Reject_repetition_count_out_of_range) {
+  for (const auto *grammar : {
+           "S <- 'a'{18446744073709551616}",
+           "S <- 'a'{0,18446744073709551616}",
+           "S <- 'a'{99999999999999999999999999999999999999999999999999,}",
+       }) {
+    parser pg;
+    std::string message;
+    pg.set_logger(
+        [&](size_t, size_t, const std::string &msg) { message = msg; });
+    EXPECT_FALSE(pg.load_grammar(grammar)) << grammar;
+    EXPECT_EQ("repetition count is out of range...", message) << grammar;
+  }
+}
+
 TEST(PredefinedClassTest, Posix_class_names) {
   parser pg("S <- [[:alpha:][:^digit:]]+ !.");
   ASSERT_TRUE(!!pg);

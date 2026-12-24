@@ -9391,7 +9391,24 @@ private:
       }
     };
     g["Number"] = [](const SemanticValues &vs) {
-      return vs.token_to_number<size_t>();
+      auto sv = vs.sv();
+      size_t n = 0;
+#if __has_include(<charconv>)
+      auto result = std::from_chars(sv.data(), sv.data() + sv.size(), n);
+      if (result.ec == std::errc::result_out_of_range) {
+        throw SyntaxErrorException("repetition count is out of range...",
+                                   vs.line_info());
+      }
+#else
+      std::string token(sv);
+      std::istringstream ss(token);
+      ss >> n;
+      if (ss.fail() && !token.empty()) {
+        throw SyntaxErrorException("repetition count is out of range...",
+                                   vs.line_info());
+      }
+#endif
+      return n;
     };
 
     g["CapScope"].enter = [](const Context & /*c*/, const char * /*s*/,
