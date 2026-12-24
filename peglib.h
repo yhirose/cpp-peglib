@@ -9408,7 +9408,7 @@ private:
                                    vs.line_info());
       }
 #endif
-      return n;
+      return vs.token_to_number<size_t>();
     };
 
     g["CapScope"].enter = [](const Context & /*c*/, const char * /*s*/,
