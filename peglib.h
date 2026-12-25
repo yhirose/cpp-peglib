@@ -8818,6 +8818,9 @@ private:
     // would have committed is skipped (unlike packrat, which is unsound here).
     work_out_can_be_empty(g);
     finish_grammar(g, g["Grammar"]);
+    // Far deeper than grammars nest, and shallow enough that reading one cannot
+    // exhaust the stack of a thread that has 1 MB.
+    g["Grammar"].max_depth = 400;
   }
 
   struct Instruction {

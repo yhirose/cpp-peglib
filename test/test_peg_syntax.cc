@@ -549,6 +549,21 @@ TEST(GrammarRejectionTest, Reject_out_of_order_class_range) {
   EXPECT_EQ("character range is out of order...", message);
 }
 
+TEST(GrammarRejectionTest, Reject_deeply_nested_grammar) {
+  auto nested = [](size_t depth) {
+    return "S <- " + std::string(depth, '(') + "'a'" + std::string(depth, ')');
+  };
+
+  parser pg;
+  std::string message;
+  pg.set_logger([&](size_t, size_t, const std::string &msg) { message = msg; });
+  EXPECT_FALSE(pg.load_grammar(nested(20000)));
+  EXPECT_EQ("exceeded the maximum nesting depth of 400", message);
+
+  ASSERT_TRUE(pg.load_grammar(nested(50)));
+  EXPECT_TRUE(pg.parse("a"));
+}
+
 TEST(GrammarRejectionTest, Reject_out_of_range_repetition_count) {
   const auto largest = std::to_string(std::numeric_limits<size_t>::max());
   const auto too_large = largest + "0";
