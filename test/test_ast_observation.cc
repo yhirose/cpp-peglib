@@ -323,7 +323,8 @@ struct ObservedGolden {
 };
 
 // Printed with CPPPEGLIB_TEST_PRINT_AST_GOLDEN=table (=full prints the
-// outputs), by 1b59864, which built every node in its rule's action.
+// outputs), by 1b59864, which built every node in its rule's action. The path,
+// line and column of a collapsed node are those of its position since #371.
 const ObservedGolden observed_goldens[] = {
 #include "ast_observation_goldens.inc"
 };

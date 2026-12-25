@@ -702,8 +702,8 @@ Each AST node exposes the following fields:
 
 <!-- not compiled -->
 ```cpp
-const std::string      path;     // the path given to parse
-const size_t           line, column; // column in bytes
+std::string            path;     // the path given to parse
+size_t                 line, column; // column in bytes
 size_t                 position, length; // in bytes
 const std::string      name;     // rule (or ast_name) that produced the node
 const unsigned int     tag;      // str2tag(name), for fast switch dispatch

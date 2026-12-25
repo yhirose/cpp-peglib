@@ -1718,6 +1718,58 @@ TEST(GeneralTest, NoAstOptPreservesPosition) {
   EXPECT_LT(ast->length, src.length());
 }
 
+TEST(GeneralTest, Line_and_column_of_a_node_are_those_of_its_position) {
+  const auto grammar = R"(
+    S    <- '\n'? A (',' A)*
+    A    <- '-'? B
+    B    <- [ \n]? C
+    C    <- [+]? K / N
+    K    <- 'k' N         { no_ast_opt }
+    N    <- < [0-9]+ >
+  )";
+  // The children of S are collapsed; so is S in the shorter ones.
+  for (std::string input : {"\n- +k1,-2,\n3", "\n-1", "\n- k1", "-1"}) {
+    for (auto collapse : {false, true}) {
+      parser pg(grammar);
+      ASSERT_TRUE(!!pg);
+      pg.enable_ast(collapse);
+      std::shared_ptr<Ast> ast;
+      ASSERT_TRUE(pg.parse(input, ast)) << input;
+      if (!collapse) { ast = pg.optimize_ast(ast); }
+      ast_to_s<Ast>(ast, [&](const Ast &node, int) {
+        EXPECT_EQ(line_info(input.data(), input.data() + node.position),
+                  std::pair(node.line, node.column))
+            << input << ": " << node.original_name << " " << collapse;
+        return std::string();
+      });
+    }
+  }
+}
+
+TEST(GeneralTest, Collapsed_node_of_another_file_has_the_place_of_its_parent) {
+  for (auto collapse : {false, true}) {
+    parser included("F <- '\n'* N\n N <- < [0-9]+ >");
+    parser pg("S <- '\n'? I\n I <- 'inc'");
+    ASSERT_TRUE(included && pg);
+    included.enable_ast(collapse);
+    pg["I"] = [&](const SemanticValues &) {
+      std::shared_ptr<Ast> ast;
+      included.parse("\n\n42", ast, "included.txt");
+      return ast;
+    };
+    pg.enable_ast(collapse);
+
+    std::shared_ptr<Ast> ast;
+    ASSERT_TRUE(pg.parse("\ninc", ast, "main.txt"));
+    if (!collapse) { ast = pg.optimize_ast(ast); }
+    EXPECT_EQ("N", ast->name);
+    EXPECT_EQ("main.txt", ast->path);
+    EXPECT_EQ(std::pair(size_t(1), size_t(1)),
+              std::pair(ast->line, ast->column));
+    EXPECT_EQ(0, ast->position);
+  }
+}
+
 TEST(GeneralTest, CollapsedAstMatchesOptimizedAst) {
   // enable_ast(true, opt_mode) must build exactly the tree that
   // optimize_ast(ast, opt_mode) makes out of the full one, source ranges and

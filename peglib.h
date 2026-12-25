@@ -9971,9 +9971,9 @@ template <typename Annotation> struct AstBase : public Annotation {
     doomed_nodes = nullptr;
   }
 
-  const std::string path;
-  const size_t line = 1;
-  const size_t column = 1;
+  std::string path;
+  size_t line = 1;
+  size_t column = 1;
 
   const std::string name;
   size_t position;
@@ -10126,15 +10126,31 @@ std::shared_ptr<T> make_node(Args &&...args) {
                                  std::forward<Args>(args)...);
 }
 
+// Gives `node`, which stands in for its single-child parent, the place of the
+// parent, unless it is to keep its own.
+template <typename T>
+void place_collapsed_ast_node(T &node, const char *path,
+                              std::pair<size_t, size_t> line, size_t position,
+                              size_t length) {
+  if (node.preserve_position) { return; }
+  // A node that an action returned can be from the parse of another file.
+  const auto parent_path = path ? std::string_view(path) : std::string_view();
+  if (node.path != parent_path) { node.path = parent_path; }
+  std::tie(node.line, node.column) = line;
+  node.position = position;
+  node.length = length;
+}
+
 // A copy of `child` standing in for its single-child parent. Shared by
 // AstOptimizer and the collapsing AST actions so both build the same tree.
 template <typename T>
-std::shared_ptr<T> collapse_ast_node(const T &child, const char *name,
-                                     size_t position, size_t length,
-                                     size_t choice_count, size_t choice) {
-  auto pos = child.preserve_position ? child.position : position;
-  auto len = child.preserve_position ? child.length : length;
-  auto ast = make_node<T>(child, name, pos, len, choice_count, choice);
+std::shared_ptr<T>
+collapse_ast_node(const T &child, const char *name, const char *path,
+                  std::pair<size_t, size_t> line, size_t position,
+                  size_t length, size_t choice_count, size_t choice) {
+  auto ast = make_node<T>(child, name, child.position, child.length,
+                          choice_count, choice);
+  place_collapsed_ast_node(*ast, path, line, position, length);
   for (auto &node : ast->nodes) {
     node->parent = ast;
   }
@@ -10155,9 +10171,10 @@ struct AstOptimizer {
                               std::shared_ptr<T> parent = nullptr) {
     if (is_optimized(original->name) && original->nodes.size() == 1) {
       return collapse_ast_node(*optimize(original->nodes[0], parent),
-                               original->name.data(), original->position,
-                               original->length, original->choice_count,
-                               original->choice);
+                               original->name.data(), original->path.data(),
+                               {original->line, original->column},
+                               original->position, original->length,
+                               original->choice_count, original->choice);
     }
 
     auto ast = make_node<T>(*original);
@@ -10217,18 +10234,16 @@ std::shared_ptr<T> make_ast_node(const Definition &rule, const char *path,
 // instead of a copy of it, and keeps its Annotation, which a copy would reset.
 template <typename T>
 void make_collapsed_ast_node(std::shared_ptr<T> &node, bool takes_over,
-                             const Definition &rule, size_t position,
+                             const Definition &rule, const char *path,
+                             std::pair<size_t, size_t> line, size_t position,
                              size_t length, size_t choice_count,
                              size_t choice) {
   if (!takes_over) {
-    node = collapse_ast_node(*node, rule.ast_node_name.c_str(), position,
-                             length, choice_count, choice);
+    node = collapse_ast_node(*node, rule.ast_node_name.c_str(), path, line,
+                             position, length, choice_count, choice);
     return;
   }
-  if (!node->preserve_position) {
-    node->position = position;
-    node->length = length;
-  }
+  place_collapsed_ast_node(*node, path, line, position, length);
   node->original_name = rule.ast_node_name;
   node->original_tag = rule.ast_node_tag;
   node->original_choice_count = choice_count;
@@ -10293,9 +10308,9 @@ std::any materialize_ast(Context &c, uint32_t record, bool observed) {
                             r.length, rule.choice_count(), r.choice));
     } else if (kind == AstRecord::Kind::collapsed) {
       auto &child = built.back();
-      make_collapsed_ast_node(child, child.use_count() == 1, made_for,
-                              r.position, r.length, rule.choice_count(),
-                              r.choice);
+      make_collapsed_ast_node(child, child.use_count() == 1, made_for, c.path,
+                              c.line_info(c.s + r.position), r.position,
+                              r.length, rule.choice_count(), r.choice);
     } else {
       auto first = built.end() - static_cast<std::ptrdiff_t>(r.b);
       std::vector<std::shared_ptr<T>> children(
@@ -10337,8 +10352,8 @@ void add_ast_action(Definition &rule, bool collapse = false) {
       // Besides vs, a memo or the user can hold the child.
       auto takes_over = child.use_count() == 1;
       auto node = child;
-      make_collapsed_ast_node(node, takes_over, rule, position, length,
-                              vs.choice_count(), vs.choice());
+      make_collapsed_ast_node(node, takes_over, rule, vs.path, vs.line_info(),
+                              position, length, vs.choice_count(), vs.choice());
       return node;
     }
 
