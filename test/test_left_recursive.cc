@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 #include <peglib.h>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <vector>
 
 using namespace peg;
 
@@ -1306,4 +1310,95 @@ TEST(LeftRecursionTest, Reused_match_notes_its_failures_again) {
     EXPECT_EQ("1:3 syntax error, unexpected 'q', expecting <N>, <T>.", error)
         << packrat;
   }
+}
+
+// What a match of a left-recursive rule captured is there for a back reference
+// after it, once, however often the match was grown or reused.
+TEST(LeftRecursionTest, Captures_of_a_match) {
+  const std::vector<std::tuple<std::string, std::string, bool>> cases = {
+      // Only grown
+      {"S <- E '-' $c", "a+b-b", true},
+      {"S <- E '-' $c", "a+b-a", false},
+      // Reused at the same position
+      {"S <- E '!' / E '-' $c", "a-a", true},
+      {"S <- E '!' / E '-' $c", "a+b-b", true},
+      {"S <- E '!' / E '-' $c", "a+b-a", false},
+      {"S <- &E E '-' $c", "a+b-b", true},
+      {"S <- P '!' / P '-' $c  P <- P '*' E / E", "a+b*b+a-a", true},
+      {"S <- P '!' / P '-' $c  P <- P '*' E / E", "a+b*b+a-b", false},
+      // Not left behind by one that is dropped
+      {"S <- $c<'x'> (E '!' / 'a' '-' $c)", "xa-x", true},
+      {"S <- $c<'x'> $(E) '-' $c", "xa+b-x", true},
+  };
+  for (const auto &[rules, input, matches] : cases) {
+    for (auto packrat : {false, true}) {
+      parser pg(rules + "  E <- E '+' T / T  T <- $c<[ab]>");
+      ASSERT_TRUE(!!pg) << rules;
+      if (packrat) { pg.enable_packrat_parsing(); }
+      EXPECT_EQ(matches, pg.parse(input)) << rules << " " << input;
+    }
+  }
+}
+
+// A cut that a left-recursive rule leaves to the choice around it commits
+// that choice where the match, or the failure, is reused too.
+TEST(LeftRecursionTest, Cut_of_a_match) {
+  const std::vector<std::tuple<std::string, std::string, bool>> cases = {
+      {"S <- &K (K '!' / 'k' '?')  K <- (K 'x' / 'k') ↑", "k!", true},
+      {"S <- &K (K '!' / 'k' '?')  K <- (K 'x' / 'k') ↑", "k?", false},
+      {"S <- (K / 'k' '#') / (K / 'k' '?') / 'k' '%'"
+       "  K <- (K 'x' / 'k') ↑ 'z'",
+       "k?", false},
+      {"S <- (K / 'k' '#') / (K / 'k' '?') / 'k' '%'"
+       "  K <- (K 'x' / 'k') ↑ 'z'",
+       "k%", true},
+  };
+  for (const auto &[grammar, input, matches] : cases) {
+    parser pg(grammar);
+    ASSERT_TRUE(!!pg) << grammar;
+    EXPECT_EQ(matches, pg.parse(input)) << grammar << " " << input;
+  }
+}
+
+// The seed it grows from does not commit its own choice.
+TEST(LeftRecursionTest, Cut_leaves_the_other_ways_to_grow) {
+  parser pg("S <- K !.  K <- (K 'x' / K 'y' / 'k') ↑");
+  ASSERT_TRUE(!!pg);
+  EXPECT_TRUE(pg.parse("kyx"));
+}
+
+// Outside every choice a cut commits nothing, so the label still recovers.
+TEST(LeftRecursionTest, Cut_in_no_choice_leaves_the_recovery) {
+  for (std::string more : {"", "L? "}) {
+    parser pg("S <- L !.  L <- " + more +
+              "T^err  T <- 'let' ↑ [a-z] ';'  err <- '' (!';' .)* ';'");
+    ASSERT_TRUE(!!pg);
+    std::string label;
+    pg.set_logger([&](size_t, size_t, const std::string &,
+                      const std::string &rule) { label = rule; });
+    EXPECT_FALSE(pg.parse("let?;"));
+    EXPECT_EQ("err", label) << more;
+  }
+}
+
+TEST(LeftRecursionTest, Exception_out_of_a_grammar_with_a_cut) {
+  parser pg("S <- E !.  E <- E '+' T / T  T <- '(' ↑ E ')' / [0-9]");
+  ASSERT_TRUE(!!pg);
+  pg["T"] = [](const SemanticValues &vs) {
+    if (vs.token() == "2") { throw std::runtime_error("two"); }
+  };
+  EXPECT_TRUE(pg.parse("1+(3)"));
+  EXPECT_THROW(pg.parse("1+(2)"), std::runtime_error);
+}
+
+TEST(LeftRecursionTest, Message_names_a_capture_of_a_failure) {
+  parser pg(R"(
+    S <- E !. { error_message 'bad %{c}' }
+    E <- E? $c<[a-z]> ';'
+  )");
+  ASSERT_TRUE(!!pg);
+  std::string message;
+  pg.set_logger([&](size_t, size_t, const std::string &msg) { message = msg; });
+  EXPECT_FALSE(pg.parse("a?"));
+  EXPECT_EQ("bad a", message);
 }
