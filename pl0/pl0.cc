@@ -11,7 +11,7 @@
 #include "llvm/IR/ValueSymbolTable.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/TargetSelect.h"
-#include <fstream>
+#include <cstdio>
 #include <iostream>
 #include <peglib.h>
 #include <sstream>
@@ -1002,6 +1002,22 @@ private:
   }
 };
 
+// Reads to the end rather than asking for the size first, which a pipe does not
+// have. A directory fails to be read.
+inline bool read_file(const char *path, vector<char> &buff) {
+  auto file = fopen(path, "rb");
+  if (!file) { return false; }
+
+  buff.clear();
+  char chunk[4096];
+  while (auto len = fread(chunk, 1, sizeof(chunk), file)) {
+    buff.insert(buff.end(), chunk, chunk + len);
+  }
+  auto ok = !ferror(file);
+  fclose(file);
+  return ok;
+}
+
 /*
  * Main
  */
@@ -1032,15 +1048,9 @@ int main(int argc, const char **argv) {
 
   // Read a source file into memory
   vector<char> source;
-  ifstream ifs(path, ios::in | ios::binary);
-  if (ifs.fail()) {
+  if (!read_file(path, source)) {
     cerr << "can't open the source file." << endl;
     return -1;
-  }
-  source.resize(static_cast<unsigned int>(ifs.seekg(0, ios::end).tellg()));
-  if (!source.empty()) {
-    ifs.seekg(0, ios::beg)
-        .read(&source[0], static_cast<streamsize>(source.size()));
   }
 
   // Setup a PEG parser

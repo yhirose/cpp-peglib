@@ -5,22 +5,27 @@
 //  MIT License
 //
 
-#include <fstream>
+#include <cstdio>
 #include <iostream>
 #include <peglib.h>
 #include <sstream>
 
 using namespace std;
 
+// Reads to the end rather than asking for the size first, which a pipe does not
+// have. A directory fails to be read.
 inline bool read_file(const char *path, vector<char> &buff) {
-  ifstream ifs(path, ios::in | ios::binary);
-  if (ifs.fail()) { return false; }
+  auto file = fopen(path, "rb");
+  if (!file) { return false; }
 
-  buff.resize(static_cast<unsigned int>(ifs.seekg(0, ios::end).tellg()));
-  if (!buff.empty()) {
-    ifs.seekg(0, ios::beg).read(&buff[0], static_cast<streamsize>(buff.size()));
+  buff.clear();
+  char chunk[4096];
+  while (auto len = fread(chunk, 1, sizeof(chunk), file)) {
+    buff.insert(buff.end(), chunk, chunk + len);
   }
-  return true;
+  auto ok = !ferror(file);
+  fclose(file);
+  return ok;
 }
 
 inline vector<string> split(const string &s, char delim) {
