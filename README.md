@@ -828,7 +828,7 @@ The message lists what every failure at that position expected, each once, in th
 
 For better error report and recovery, cpp-peglib supports 'recovery' operator with label which can be associated with a recovery expression and a custom error message. This idea comes from the fantastic ["Syntax Error Recovery in Parsing Expression Grammars"](https://arxiv.org/pdf/1806.11150.pdf) paper by Sergio Medeiros and Fabio Mascarenhas.
 
-The custom message supports `%t` which is a placeholder for the unexpected token, and `%c` for the unexpected Unicode char. It can also reference a named capture with `%{name}`, which expands to the text captured by `$name<...>` earlier in the parse (an unknown name expands to an empty string):
+The custom message supports `%t` which is a placeholder for the unexpected token, and `%c` for the unexpected Unicode char (both are empty at the end of input). It can also reference a named capture with `%{name}`, which expands to the text captured by `$name<...>` earlier in the parse (an unknown name expands to an empty string):
 
 ```peg
 Enum       <- 'enum' $name<NAME> '{' NAME+^enum_count '}'

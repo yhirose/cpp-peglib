@@ -1292,6 +1292,9 @@ struct ErrorInfo {
   std::vector<std::pair<const char *, const Definition *>> expected_tokens;
   const char *message_pos = nullptr;
   std::string message;
+  // The offsets in `message` where the `%t` and `%c` of its template go, with
+  // 't' or 'c'. They are put in once, by resolve_message.
+  std::vector<std::pair<size_t, char>> message_holes;
   std::string label;
   const char *last_output_pos = nullptr;
 
@@ -1304,6 +1307,7 @@ struct ErrorInfo {
   void clear_message() {
     message_pos = nullptr;
     message.clear();
+    message_holes.clear();
     label.clear();
   }
 
@@ -1382,12 +1386,33 @@ struct ErrorInfo {
 
   void resolve_expected_tokens();
 
+  // Puts the unexpected token (`%t`) and its first character (`%c`) into the
+  // message, both empty at the end of the input. Finding the token reads the
+  // input, so it waits until the message is read.
+  void resolve_message(const char *s, size_t n) {
+    if (message_holes.empty()) { return; }
+    const auto token = heuristic_error_token(s, n, message_pos);
+    std::string character;
+    if (message_pos < s + n) {
+      auto len = codepoint_or_byte_length(
+          message_pos, static_cast<size_t>(s + n - message_pos));
+      character = escape_characters(message_pos, len);
+    }
+    // From the back, so that the offsets still to be used stay where they are
+    for (auto it = message_holes.rbegin(); it != message_holes.rend(); ++it) {
+      message.insert(it->first, it->second == 't' ? token : character);
+    }
+    message_holes.clear();
+  }
+
   // A message stands for the error at error_pos: once a failure goes past
   // that, the message is not read, and resolving the error drops it.
   void set_message(const char *pos, std::string msg,
-                   const std::string &lbl = "") {
+                   const std::string &lbl = "",
+                   std::vector<std::pair<size_t, char>> holes = {}) {
     message_pos = pos;
     message = std::move(msg);
+    message_holes = std::move(holes);
     label = lbl;
     message_error_pos_ = error_pos;
   }
@@ -1597,16 +1622,6 @@ private:
       return escape_characters(pos, j);
     }
     return std::string();
-  }
-
-  std::string replace_all(std::string str, const std::string &from,
-                          const std::string &to) const {
-    size_t pos = 0;
-    while ((pos = str.find(from, pos)) != std::string::npos) {
-      str.replace(pos, from.length(), to);
-      pos += to.length();
-    }
-    return str;
   }
 };
 
@@ -2506,14 +2521,34 @@ public:
   template <typename T>
   void give_message(const char *pos, const char *fails_at,
                     const ErrorInfo::Mark &mark, T make,
-                    const std::string &label = "") {
+                    const std::string &label = "",
+                    bool names_captures = false) {
     if (!collects_expected_tokens()) { return; }
     auto is_error =
         error_info.advance_to(fails_at) || error_info.noted_since(mark);
     if (is_error && !error_info.message_lies_at_or_after(pos)) {
-      error_info.set_message(pos, make(), label);
+      std::vector<std::pair<size_t, char>> holes;
+      auto msg = read_placeholders(make(), names_captures, holes);
+      error_info.set_message(pos, std::move(msg), label, std::move(holes));
     }
   }
+
+  // The text of the latest capture of `name`, or null
+  const std::string *find_capture(std::string_view name) const {
+    for (auto it = capture_entries.rbegin(); it != capture_entries.rend();
+         ++it) {
+      if (it->first == name) { return &it->second; }
+    }
+    return nullptr;
+  }
+
+  // Reads the placeholders of the custom message `msg`, once, so that what is
+  // put in for one is not read again. `%t` and `%c` are taken out and noted in
+  // `holes`. With `names_captures`, `%{name}` is replaced with the latest
+  // capture of that name, or with nothing.
+  std::string
+  read_placeholders(const std::string &msg, bool names_captures,
+                    std::vector<std::pair<size_t, char>> &holes) const;
 
   // When the returned guard goes, a cut or a recovery made meanwhile has
   // committed no choice entered before: a predicate's operand leaves nothing
@@ -5232,6 +5267,7 @@ private:
       ast_records_at_end() = {c.ast_records.size(), c.ast_externals.size()};
 #endif
       c.error_info.resolve_expected_tokens();
+      c.error_info.resolve_message(s, n);
       return Result{ret, c.recovered, len, c.error_info};
     };
 
@@ -5528,6 +5564,7 @@ inline void ErrorInfo::output_log(const Log &log, const ErrorReporter &reporter,
                                   const std::string &recovery_label) {
   resolve_expected_tokens();
   s = input_start(s, n);
+  resolve_message(s, n);
   auto pos = message_pos ? message_pos : error_pos;
   if (!pos || pos <= last_output_pos) { return; }
   last_output_pos = pos;
@@ -5541,17 +5578,7 @@ inline void ErrorInfo::output_log(const Log &log, const ErrorReporter &reporter,
   auto unexpected_token = heuristic_error_token(s, n, pos);
   std::string msg;
   if (message_pos) {
-    if (!unexpected_token.empty()) {
-      msg = replace_all(message, "%t", unexpected_token);
-
-      auto unexpected_char = unexpected_token.substr(
-          0, codepoint_or_byte_length(unexpected_token.data(),
-                                      unexpected_token.size()));
-
-      msg = replace_all(msg, "%c", unexpected_char);
-    } else {
-      msg = message;
-    }
+    msg = message;
     report.unexpected_token = unexpected_token;
     report.message = msg;
     report.label = label;
@@ -5812,27 +5839,26 @@ inline size_t TokenBoundary::parse_core(const char *s, size_t n,
   return len;
 }
 
-// Resolve `%{name}` placeholders in a custom error message against the
-// named captures recorded so far ($name<...>). Unknown names resolve to an
-// empty string. `%t` / `%c` are resolved later, at log-output time.
-inline std::string resolve_capture_placeholders(const std::string &msg,
-                                                const Context &c) {
-  auto pos = msg.find("%{");
-  if (pos == std::string::npos) { return msg; }
-
+inline std::string
+Context::read_placeholders(const std::string &msg, bool names_captures,
+                           std::vector<std::pair<size_t, char>> &holes) const {
   std::string r;
   size_t i = 0;
-  while (pos != std::string::npos) {
-    auto end = msg.find('}', pos + 2);
-    if (end == std::string::npos) { break; }
-    r.append(msg, i, pos - i);
-    auto name = std::string_view(msg).substr(pos + 2, end - (pos + 2));
-    for (auto it = c.capture_entries.rbegin(); it != c.capture_entries.rend();
-         ++it) {
-      if (it->first == name) {
+  for (auto at = msg.find('%'); at != std::string::npos;
+       at = msg.find('%', i)) {
+    r.append(msg, i, at - i);
+    i = at + 2;
+    const auto kind = at + 1 < msg.size() ? msg[at + 1] : '\0';
+    if (kind == 't' || kind == 'c') {
+      holes.emplace_back(r.size(), kind);
+    } else if (auto end = kind == '{' && names_captures ? msg.find('}', i)
+                                                        : std::string::npos;
+               end != std::string::npos) {
+      auto name = std::string_view(msg).substr(i, end - i);
+      if (auto text = find_capture(name)) {
         // The captured span can include whitespace skipped after a token
         // boundary; trim it for display.
-        auto v = std::string_view(it->second);
+        auto v = std::string_view(*text);
         while (!v.empty() &&
                std::isspace(static_cast<unsigned char>(v.back()))) {
           v.remove_suffix(1);
@@ -5842,13 +5868,14 @@ inline std::string resolve_capture_placeholders(const std::string &msg,
           v.remove_prefix(1);
         }
         r += v;
-        break;
       }
+      i = end + 1;
+    } else {
+      r += '%';
+      i = at + 1;
     }
-    i = end + 1;
-    pos = msg.find("%{", i);
   }
-  r.append(msg, i, msg.size() - i);
+  r.append(msg, i);
   return r;
 }
 
@@ -6231,11 +6258,8 @@ Holder::parse_general(const char *s, size_t n, SemanticValues &vs, Context &c,
     } else {
       if (!outer_->error_message.empty()) {
         c.give_message(
-            s, s, mark,
-            [&] {
-              return resolve_capture_placeholders(outer_->error_message, c);
-            },
-            outer_->name);
+            s, s, mark, [&] { return outer_->error_message; }, outer_->name,
+            true);
       }
     }
 
@@ -6529,17 +6553,13 @@ inline bool Repetition::operand_cannot_start(const char *s, size_t n,
 inline size_t BackReference::parse_core(const char *s, size_t n,
                                         SemanticValues &vs, Context &c,
                                         std::any &dt) const {
-  for (auto it = c.capture_entries.rbegin(); it != c.capture_entries.rend();
-       ++it) {
-    if (it->first == name_) {
-      const auto &lit = it->second;
-      std::once_flag init_is_word;
-      auto is_word = false;
-      static const std::string empty;
-      // The captured text does not outlive its capture.
-      return parse_literal(s, n, vs, c, dt, lit, init_is_word, is_word, false,
-                           empty, true);
-    }
+  if (auto lit = c.find_capture(name_)) {
+    std::once_flag init_is_word;
+    auto is_word = false;
+    static const std::string empty;
+    // The captured text does not outlive its capture.
+    return parse_literal(s, n, vs, c, dt, *lit, init_is_word, is_word, false,
+                         empty, true);
   }
 
   c.give_message(s, s, c.error_info.mark(), [&] {
@@ -6699,8 +6719,9 @@ inline size_t Recovery::parse_core(const char *s, size_t n,
 
   // Custom error message
   if (reports && label && !label->error_message.empty()) {
-    c.error_info.set_message(
-        s, resolve_capture_placeholders(label->error_message, c), label->name);
+    std::vector<std::pair<size_t, char>> holes;
+    auto msg = c.read_placeholders(label->error_message, true, holes);
+    c.error_info.set_message(s, std::move(msg), label->name, std::move(holes));
   }
 
   // Recovery
