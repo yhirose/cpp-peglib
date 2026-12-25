@@ -1227,6 +1227,20 @@ TEST(BackrefEdgeTest, Backreference_in_sequence) {
   EXPECT_FALSE(pg.parse("abc=def"));
 }
 
+TEST(BackrefEdgeTest, Backreference_whatever_whitespace_follows) {
+  for (std::string captured : {"Name", "'ab'"}) {
+    parser pg("S <- $x<" + captured + R"(> '=' $x ';'
+      Name        <- < [a-z]+ >
+      %whitespace <- [ ]*
+    )");
+    ASSERT_TRUE(!!pg);
+    for (auto input : {"ab=ab;", "ab =ab;", "ab = ab ;", "ab=ab ;"}) {
+      EXPECT_TRUE(pg.parse(input)) << captured << " " << input;
+    }
+    EXPECT_FALSE(pg.parse("ab = a b;")) << captured;
+  }
+}
+
 TEST(BackrefEdgeTest, Backreference_with_choices) {
   parser pg(R"(
     S    <- OPEN CONTENT CLOSE

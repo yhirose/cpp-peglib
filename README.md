@@ -451,6 +451,8 @@ parser.parse("This is <b>a <u>test</b> text</u>."); // NG
 parser.parse("This is <b>a <u>test text</b>.");     // NG
 ```
 
+With `%whitespace`, the whitespace skipped after the last token in `$name<...>` is no part of the captured text.
+
 Dictionary
 ----------
 

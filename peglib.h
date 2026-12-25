@@ -1733,6 +1733,7 @@ struct StartRuleAnalysis {
   std::vector<Definition *> rules;
   std::vector<Definition *> rules_by_id;
   bool has_cut = false;
+  bool has_capture = false;
   bool user_sees_values = false;
   std::vector<int32_t> packrat_index; // def_id -> cache slot or -1
   size_t packrat_cached_count = 0;
@@ -1985,6 +1986,21 @@ public:
 
   std::vector<std::pair<std::string_view, std::string>> capture_entries;
 
+  // The whitespace skipped last, rolled back with the match it was skipped in
+  std::string_view last_skip;
+
+  // The whitespace that the match just made ends with, if any. It is no part of
+  // what the match captures. A match kept to be used again keeps it, and
+  // use_skip puts it back.
+  std::string_view skip_at_end(const char *a_s, size_t len) const {
+    const auto ends_here = last_skip.data() + last_skip.size() == a_s + len;
+    return ends_here && a_s <= last_skip.data() ? last_skip
+                                                : std::string_view();
+  }
+  void use_skip(std::string_view skip) {
+    if (!skip.empty()) { last_skip = skip; }
+  }
+
   // False when the grammar contains no Cut or Recovery ope (determined once
   // at id-assignment time); lets choices and predicates skip all cut_stack
   // work.
@@ -2006,6 +2022,9 @@ public:
   // a slot is only read once cache_success marks it, which happens after it
   // is written.
   std::unique_ptr<uint32_t[]> cache_len;
+  // The length of the whitespace that the match ends with (skip_at_end), where
+  // the grammar captures any
+  std::unique_ptr<uint32_t[]> cache_skip_len;
 
   PackratCache cache_values;
 
@@ -2099,6 +2118,7 @@ public:
     size_t len = kFail;
     std::any val;
     std::string_view token;
+    std::string_view skip; // Of a left-recursive rule: see skip_at_end
   };
 
   // Left recursion support
@@ -2310,14 +2330,20 @@ public:
   }
 
   // The match that the memo at `idx`, which is registered, holds.
-  void read_memo(size_t idx, const RuleUse &use, RuleMatch &match) const {
+  void read_memo(size_t idx, const RuleUse &use, RuleMatch &match) {
     if (!cache_success[idx]) {
       match.len = kFail;
-    } else if (use.memo_holds_record) {
+      return;
+    }
+    if (use.memo_holds_record) {
       read_memo_record(cache_len[idx], match);
     } else {
       match.len = cache_len[idx];
       if (!cache_values.find(idx, match.val)) { match.val.reset(); }
+    }
+    if (cache_skip_len) {
+      const auto end = s + idx % (l + 1) + match.len;
+      use_skip({end - cache_skip_len[idx], cache_skip_len[idx]});
     }
   }
 
@@ -2328,6 +2354,10 @@ public:
     if (!makes_packrat_memo(use)) { return; }
     if (success(len)) {
       write_packrat_cache(idx, len, val, use.memo_holds_record);
+      if (cache_skip_len) {
+        cache_skip_len[idx] =
+            static_cast<uint32_t>(skip_at_end(s + idx % (l + 1), len).size());
+      }
     } else {
       cache_registered[idx] = true;
       cache_success[idx] = false;
@@ -2459,6 +2489,9 @@ public:
         cache_registered(cache_size()), cache_success(cache_size()),
         cache_len(this->packrat_cached_count ? new uint32_t[cache_size()]
                                              : nullptr),
+        cache_skip_len(this->packrat_cached_count && analysis->has_capture
+                           ? new uint32_t[cache_size()]
+                           : nullptr),
         cache_values(packrat_index ? l / 8 + 16 : 0),
         active_pos{std::vector<const char *>(def_count),
                    std::vector<const char *>(def_count)},
@@ -2682,18 +2715,15 @@ public:
     size_t choice_count;
     size_t choice;
     size_t capture_size;
+    std::string_view last_skip;
     size_t ast_records_size;
   };
 
   Snapshot snapshot(const SemanticValues &vs) const {
-    return {vs.size(),
-            vs.tags.size(),
-            vs.tokens.size(),
-            vs.sv_,
-            vs.choice_count_,
-            vs.choice_,
-            capture_entries.size(),
-            ast_records.size()};
+    return {
+        vs.size(),         vs.tags.size(), vs.tokens.size(),       vs.sv_,
+        vs.choice_count_,  vs.choice_,     capture_entries.size(), last_skip,
+        ast_records.size()};
   }
 
   // Mostly there is nothing to drop, and resize is an out-of-line call.
@@ -2709,6 +2739,7 @@ public:
     vs.choice_count_ = snap.choice_count;
     vs.choice_ = snap.choice;
     truncate(capture_entries, snap.capture_size);
+    last_skip = snap.last_skip;
     truncate_ast(snap.ast_records_size);
   }
 
@@ -3596,7 +3627,9 @@ public:
   size_t parse_core(const char *s, size_t n, SemanticValues &vs, Context &c,
                     std::any &dt) const override {
     auto len = ope_->parse(s, n, vs, c, dt);
-    if (success(len) && match_action_) { match_action_(s, len, c); }
+    if (success(len) && match_action_) {
+      match_action_(s, len - c.skip_at_end(s, len).size(), c);
+    }
     return len;
   }
 
@@ -4151,6 +4184,10 @@ struct AssignIDToDefinition : public TraversalVisitor {
   void visit(Holder &ope) override;
   void visit(Reference &ope) override;
   void visit(Cut &) override { has_cut = true; }
+  void visit(Capture &ope) override {
+    has_capture = true;
+    TraversalVisitor::visit(ope);
+  }
   void visit(Recovery &ope) override {
     // Recovery also raises the cut flag on success, so it counts as a cut
     // source for the static cut_stack skip.
@@ -4171,6 +4208,7 @@ struct AssignIDToDefinition : public TraversalVisitor {
 
   std::unordered_map<void *, size_t> ids;
   bool has_cut = false; // grammar contains a Cut or Recovery ope
+  bool has_capture = false;
   bool user_sees_values = false;
   std::unordered_set<const Definition *> alternative_starts;
 };
@@ -5699,15 +5737,18 @@ inline void Context::find_whitespace_span() {
 inline size_t Context::skip_whitespace(const char *a_s, size_t n,
                                        SemanticValues &vs, std::any &dt) {
   if (skips_no_whitespace || !whitespaceOpe) { return 0; }
+  size_t len = 0;
   if (whitespace_span) {
-    size_t i = 0;
-    while (i < n && whitespace_span->test(static_cast<unsigned char>(a_s[i]))) {
-      i++;
+    while (len < n &&
+           whitespace_span->test(static_cast<unsigned char>(a_s[len]))) {
+      len++;
     }
-    return i;
+  } else {
+    TraceMute mute(*this);
+    len = whitespaceOpe->parse(a_s, n, vs, *this, dt);
   }
-  TraceMute mute(*this);
-  return whitespaceOpe->parse(a_s, n, vs, *this, dt);
+  if (success(len) && len > 0) { last_skip = {a_s, len}; }
+  return len;
 }
 
 inline size_t Context::parse_without_whitespace(const Ope &ope, const char *a_s,
@@ -5862,20 +5903,7 @@ Context::read_placeholders(const std::string &msg, bool names_captures,
                                                         : std::string::npos;
                end != std::string::npos) {
       auto name = std::string_view(msg).substr(i, end - i);
-      if (auto text = find_capture(name)) {
-        // The captured span can include whitespace skipped after a token
-        // boundary; trim it for display.
-        auto v = std::string_view(*text);
-        while (!v.empty() &&
-               std::isspace(static_cast<unsigned char>(v.back()))) {
-          v.remove_suffix(1);
-        }
-        while (!v.empty() &&
-               std::isspace(static_cast<unsigned char>(v.front()))) {
-          v.remove_prefix(1);
-        }
-        r += v;
-      }
+      if (auto text = find_capture(name)) { r += *text; }
       i = end + 1;
     } else {
       r += '%';
@@ -6279,6 +6307,7 @@ Holder::parse_general(const char *s, size_t n, SemanticValues &vs, Context &c,
 
   if (outer_->is_left_recursive) {
     c.reuse_or_grow(s, *this, match, do_parse);
+    c.use_skip(match.skip);
   } else {
     c.reuse_or_parse(s, *outer_, has_id, vs.holds_rule_tokens_, match,
                      do_parse);
@@ -7112,6 +7141,7 @@ inline void Definition::analyze() const {
   if (whitespaceOpe) { whitespaceOpe->accept(vis); }
   if (wordOpe) { wordOpe->accept(vis); }
   analysis_.has_cut = vis.has_cut;
+  analysis_.has_capture = vis.has_capture;
   analysis_.user_sees_values = vis.user_sees_values;
   analysis_.alternative_starts.assign(vis.alternative_starts.begin(),
                                       vis.alternative_starts.end());
@@ -7809,15 +7839,22 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
   auto pop = scope_exit([&]() { growing.pop_back(); });
   auto i = growing.size() - 1;
 
+  // Every round starts at a_s, with the whitespace that was skipped before it.
+  auto parse_round = [&, skip_before = last_skip](RuleMatch &round) {
+    parse(round);
+    if (success(round.len)) { round.skip = skip_at_end(a_s, round.len); }
+    last_skip = skip_before;
+  };
+
   parse_memoized(call, [&]() {
-    parse(match);
+    parse_round(match);
     if (success(match.len)) {
       retain_ast(match.val);
       growing[i].seed = std::move(match);
       while (true) {
         forget_built(i);
         RuleMatch grown;
-        parse(grown);
+        parse_round(grown);
         if (!success(grown.len) || grown.len <= growing[i].seed.len) { break; }
         retain_ast(grown.val);
         growing[i].seed = std::move(grown);

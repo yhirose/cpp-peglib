@@ -1,3 +1,4 @@
+#include <array>
 #include <chrono>
 #include <gtest/gtest.h>
 #include <peglib.h>
@@ -1017,6 +1018,69 @@ TEST(ErrorTest, Message_of_a_label_in_the_whitespace_that_does_not_recover) {
 
   EXPECT_EQ("syntax error, unexpected 'q', expecting 'z'.",
             syntax_error(pg, "x/*bq"));
+}
+
+// The whitespace skipped after its last token is no part of a capture, and
+// whitespace that it matches itself is.
+TEST(ErrorTest, Capture_leaves_out_the_whitespace_skipped_after_it) {
+  const std::vector<std::array<std::string, 3>> cases = {
+      {"S <- $x<ID> '!'^err", "ab  1", "ab"},
+      {"S <- $x<'ab'> '!'^err", "ab  1", "ab"},
+      {"S <- $x<ID ID> '!'^err", "ab cd  1", "ab cd"},
+      {"S <- $x<[a-z ]+> '!'^err", "ab  1", "ab  "},
+      {"S <- $x<< 'ab' ' ' >> '!'^err", "ab  1", "ab "},
+      {"S <- ID $x<'x'?> '!'^err", "ab  1", ""},
+      // What was skipped in an alternative that failed
+      {"S <- ID '=' / $x<[a-z ]+> '!'^err", "ab  1", "ab  "},
+      {"S <- $x<ID ('=' '=')?> '!'^err", "ab = 1", "ab"},
+      // A match reused at the same position
+      {"S <- ID '=' / $x<ID> '!'^err", "ab  1", "ab"},
+      {"S <- $x<L> '!'^err", "ab + cd + 1", "ab + cd"},
+      {"S <- L '=' / $x<L> '!'^err", "ab + cd  1", "ab + cd"},
+      {"S <- $x<K> '!'^err", "ab  1", "ab  "},
+      // A seed captured while it grows
+      {"S <- I '!'^err  I <- J '+' ID / ID  J <- J 'x' / $x<I>", "ab x + cd  1",
+       "ab"},
+      {"S <- A '!'  A <- $x<A> '+'^err / ID", "ab  1", "ab"},
+      {"S <- A '!'  A <- &A $x<[a-z ]+> '1'^err / ID", "ab  2", "ab  "},
+      // An empty match reused after another one
+      {"S <- [a-z ]+ E '=' / $x<ID E> '!'^err", "ab  1", "ab"},
+      {"S <- ID E '=' / $x<[a-z ]+ E> '!'^err", "ab  1", "ab  "},
+      {"S <- [a-z ]+ M '=' / $x<ID M> '!'^err", "ab  1", "ab"},
+      {"S <- ID M '=' / $x<[a-z ]+ M> '!'^err", "ab  1", "ab  "},
+  };
+  for (const auto &[rule, input, captured] : cases) {
+    for (auto packrat : {false, true}) {
+      parser pg(rule + R"(
+        L   <- L '+' ID / ID
+        ID  <- < [a-z]+ >
+        K   <- !K [a-z ]+ / ID
+        E   <- 'q' 'r' / 'q' / ''
+        M   <- M 'q' / ''
+        err <- '' { error_message "[%{x}]" }
+        %whitespace <- [ ]*
+      )");
+      ASSERT_TRUE(!!pg) << rule;
+      if (packrat) { pg.enable_packrat_parsing(); }
+      std::vector<std::string> messages;
+      pg.set_logger([&](size_t, size_t, const std::string &msg) {
+        messages.push_back(msg);
+      });
+      pg.parse(input);
+      ASSERT_FALSE(messages.empty()) << rule;
+      EXPECT_EQ("[" + captured + "]", messages[0]) << rule << packrat;
+    }
+  }
+}
+
+TEST(ErrorTest, Capture_keeps_its_whitespace_without_a_whitespace_rule) {
+  parser pg(R"(
+    S   <- $x< < ' ' 'x' ' ' > > '!'^err
+    err <- '' { error_message "[%{x}]" }
+  )");
+  ASSERT_TRUE(!!pg);
+
+  EXPECT_EQ("[ x ]", syntax_error(pg, " x y"));
 }
 
 TEST(ErrorTest, Message_of_a_label_reads_no_capture_of_its_recovery) {
