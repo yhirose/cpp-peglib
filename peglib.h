@@ -8881,13 +8881,14 @@ private:
 
   class SyntaxErrorException : public std::runtime_error {
   public:
-    SyntaxErrorException(const char *what_arg, std::pair<size_t, size_t> r)
-        : std::runtime_error(what_arg), r_(r) {}
+    SyntaxErrorException(const char *what_arg, const char *pos)
+        : std::runtime_error(what_arg), pos_(pos) {}
 
-    std::pair<size_t, size_t> line_info() const { return r_; }
+    // Where in the grammar text the error is
+    const char *pos() const { return pos_; }
 
   private:
-    std::pair<size_t, size_t> r_;
+    const char *pos_;
   };
 
   void make_grammar() {
@@ -9394,7 +9395,7 @@ private:
         auto cp2 = decode_codepoint(s2.data(), s2.length());
         if (cp1 > cp2) {
           throw SyntaxErrorException("character range is out of order...",
-                                     vs.line_info());
+                                     vs.sv().data());
         }
         return std::pair(cp1, cp2);
       }
@@ -9430,7 +9431,7 @@ private:
       auto ranges = predefined_character_class(name);
       if (!ranges) {
         auto msg = "invalid POSIX character class '" + std::string(name) + "'";
-        throw SyntaxErrorException(msg.c_str(), vs.line_info());
+        throw SyntaxErrorException(msg.c_str(), vs.sv().data());
       }
       return PredefinedClass{*ranges, negated};
     };
@@ -9439,7 +9440,7 @@ private:
       // Only a \u escape of a surrogate, which has no encoding, leaves nothing
       if (s.empty()) {
         throw SyntaxErrorException("a \\u escape names a surrogate...",
-                                   vs.line_info());
+                                   vs.sv().data());
       }
       return s;
     };
@@ -9467,7 +9468,7 @@ private:
       size_t n = 0;
       if (!read_number_(vs.token(), n)) {
         throw SyntaxErrorException("repetition count is out of range...",
-                                   vs.line_info());
+                                   vs.sv().data());
       }
       return n;
     };
@@ -9655,10 +9656,7 @@ private:
         return {};
       }
     } catch (const SyntaxErrorException &e) {
-      if (log) {
-        auto line = e.line_info();
-        log(line.first, line.second, e.what(), "");
-      }
+      log_at(log, s, e.pos(), e.what());
       return {};
     }
 

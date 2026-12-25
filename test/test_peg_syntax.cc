@@ -572,6 +572,34 @@ TEST(GrammarRejectionTest, Reject_surrogate_escape) {
   EXPECT_TRUE(pg.parse("\xED\x9F\xBF\xEE\x80\x80"));
 }
 
+TEST(GrammarRejectionTest, Columns_of_load_errors_are_in_code_points) {
+  const auto too_large =
+      std::to_string(std::numeric_limits<size_t>::max()) + "0";
+  const std::vector<std::pair<std::string, size_t>> cases = {
+      {"[b-a]", 11},
+      {"[[:nope:]]", 11},
+      {"'a'{" + too_large + "}", 14},
+      {R"([\uD800])", 11}};
+  for (const auto &[rest, expected_col] : cases) {
+    size_t line = 0;
+    size_t col = 0;
+    auto column = [&](const std::string &grammar) {
+      parser pg;
+      pg.set_logger([&](size_t ln, size_t c, const std::string &) {
+        line = ln;
+        col = c;
+      });
+      EXPECT_FALSE(pg.load_grammar(grammar)) << grammar;
+      return col;
+    };
+
+    EXPECT_EQ(expected_col, column("S <- 'a' " + rest)) << rest;
+    EXPECT_EQ(expected_col, column("S <- '\xE3\x81\x82' " + rest)) << rest;
+    EXPECT_EQ(expected_col, column("S <- '\xF0\x9F\x98\x80' " + rest)) << rest;
+    EXPECT_EQ(1, line) << rest;
+  }
+}
+
 TEST(GrammarRejectionTest, Reject_deeply_nested_grammar) {
   auto nested = [](size_t depth, const std::string &open) {
     std::string grammar = "S <- ";
