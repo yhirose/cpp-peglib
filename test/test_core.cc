@@ -464,6 +464,55 @@ TEST(GeneralTest, WHITESPACE_test4) {
   EXPECT_TRUE(ret);
 }
 
+TEST(GeneralTest, Empty_input_with_no_data) {
+  parser pg("S <- 'a'?");
+  const char *null = nullptr;
+  EXPECT_TRUE(pg.parse(std::string_view()));
+  EXPECT_TRUE(pg.parse_n(nullptr, 0));
+  EXPECT_TRUE(pg["S"].parse(null, size_t{0}).ret);
+
+  // With a length it is not an empty input, and nothing is read
+  size_t matched = 0;
+  parser any("S <- C*  C <- .");
+  any["C"] = [&](const SemanticValues &) { matched++; };
+  EXPECT_FALSE(any.parse_n(nullptr, 8));
+  EXPECT_EQ(size_t{0}, matched);
+
+  parser nomatch("S <- 'a'");
+  std::string log;
+  auto logger = [&](size_t ln, size_t col, const std::string &msg) {
+    log += std::to_string(ln) + ":" + std::to_string(col) + ": " + msg;
+  };
+  nomatch.set_logger(logger);
+  EXPECT_FALSE(nomatch.parse(std::string_view()));
+  EXPECT_EQ("1:1: syntax error, expecting 'a'.", log);
+
+  // With the pointer the caller passed
+  log.clear();
+  Log log4 = [&](size_t ln, size_t col, const std::string &msg,
+                 const std::string &) { logger(ln, col, msg); };
+  auto r = nomatch["S"].parse(null, size_t{0}, nullptr, log4);
+  r.error_info.output_log(log4, null, 0);
+  EXPECT_EQ("1:1: syntax error, expecting 'a'.", log);
+
+  // A depth only the returned tree reaches, as packrat reuses a match
+  log.clear();
+  parser deep("S <- X 'z' / P  P <- Q  Q <- X  X <- A  A <- B  B <- ''");
+  deep.enable_ast();
+  deep.enable_packrat_parsing();
+  deep.set_max_depth(4);
+  deep.set_logger(logger);
+  std::shared_ptr<Ast> ast;
+  EXPECT_FALSE(deep.parse_n(nullptr, 0, ast));
+  EXPECT_EQ("1:1: exceeded the maximum nesting depth of 4", log.substr(0, 44));
+
+  log.clear();
+  parser empty;
+  empty.set_logger(logger);
+  EXPECT_FALSE(empty.load_grammar(std::string_view()));
+  EXPECT_EQ("1:1: syntax error", log.substr(0, 17));
+}
+
 TEST(GeneralTest, Word_expression_test) {
   parser parser(R"(
         ROOT         <-  'hello' ','? 'world'

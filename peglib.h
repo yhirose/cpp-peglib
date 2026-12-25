@@ -699,6 +699,14 @@ private:
  *  PEG
  *---------------------------------------------------------------------------*/
 
+// An empty input may come with no data, as a default-constructed string_view
+// does, but a null position stands for none. It is read as this empty string,
+// which, unlike a literal, has one address in the whole program.
+inline constexpr char kEmptyInput[] = "";
+inline const char *input_start(const char *s, size_t n) {
+  return s || n ? s : kEmptyInput;
+}
+
 /*
  * Line information utility function
  */
@@ -5166,6 +5174,7 @@ private:
   Result parse_core(const char *s, size_t n, SemanticValues &vs, std::any &dt,
                     bool returns_value, const char *path, Log log,
                     ErrorReporter error_reporter = nullptr) const {
+    s = input_start(s, n);
     const auto &analysis = this->analysis();
 
     std::shared_ptr<Ope> ope = holder_;
@@ -5518,6 +5527,7 @@ inline void ErrorInfo::output_log(const Log &log, const ErrorReporter &reporter,
                                   const char *s, size_t n,
                                   const std::string &recovery_label) {
   resolve_expected_tokens();
+  s = input_start(s, n);
   auto pos = message_pos ? message_pos : error_pos;
   if (!pos || pos <= last_output_pos) { return; }
   last_output_pos = pos;
@@ -9600,6 +9610,7 @@ private:
   ParserContext perform_core(const char *s, size_t n, const Rules &rules,
                              Log log, std::string requested_start,
                              bool enable_left_recursion = true) {
+    s = input_start(s, n);
     Data data;
     auto &grammar = *data.grammar;
 
@@ -10742,7 +10753,8 @@ private:
         r.ret = false;
         // A node a user action took from another parse can start past the
         // end of this input.
-        r.error_info.set_nesting_too_deep(s + std::min(node->position, n),
+        r.error_info.set_nesting_too_deep(input_start(s, n) +
+                                              std::min(node->position, n),
                                           node->name, rule.max_depth);
         ast.reset();
         return;
