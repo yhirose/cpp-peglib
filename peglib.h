@@ -2779,6 +2779,9 @@ public:
     return std::pair(id + 1, off + 1);
   }
 
+  // Taken where the choice was entered whose alternative was tried last
+  ErrorInfo::Mark noted_before_choice{};
+
   size_t next_trace_id = 0;
   std::vector<size_t> trace_ids;
   bool ignore_trace_state = false;
@@ -3092,6 +3095,7 @@ private:
     });
 
     const auto reports = !Listed && c.collects_expected_tokens();
+    const auto noted_before = reports ? c.error_info.mark() : ErrorInfo::Mark{};
     const auto skips = n > 0 && first_sets_ && takes_shortcuts();
     const auto checks = !Listed && skips && c.checks_alternatives;
     const auto byte = static_cast<unsigned char>(n > 0 ? *s : 0);
@@ -3148,6 +3152,7 @@ private:
       }
 
       auto snap = c.snapshot(vs);
+      if (reports) { c.noted_before_choice = noted_before; }
       len = opes_[id]->parse(s, n, vs, c, dt);
 
       if (success(len)) {
@@ -6719,11 +6724,12 @@ inline size_t Recovery::parse_core(const char *s, size_t n,
   const auto reports =
       c.reports_here() && !c.reported_recoveries.count({this, s});
 
-  // Custom error message
-  if (reports && label && !label->error_message.empty()) {
-    std::vector<std::pair<size_t, char>> holes;
-    auto msg = c.read_placeholders(label->error_message, true, holes);
-    c.error_info.set_message(s, std::move(msg), label->name, std::move(holes));
+  // Custom error message, read before the recovery captures anything
+  const auto gives_message = reports && label && !label->error_message.empty();
+  std::string msg;
+  std::vector<std::pair<size_t, char>> holes;
+  if (gives_message) {
+    msg = c.read_placeholders(label->error_message, true, holes);
   }
 
   // Recovery
@@ -6734,6 +6740,15 @@ inline size_t Recovery::parse_core(const char *s, size_t n,
 
     len = c.parse_thrown_away(
         [&](SemanticValues &vs) { return ope_->parse(s, n, vs, c, dt); });
+  }
+
+  // In `exp / %recover(label)` the message stands for the failure of `exp`.
+  // Where one from before that choice went further, the error is there, unless
+  // the parse recovers here. In the whitespace no failure is noted.
+  if (gives_message &&
+      (success(len) || c.error_info.error_pos <= s ||
+       (!c.in_whitespace && c.error_info.noted_since(c.noted_before_choice)))) {
+    c.error_info.set_message(s, std::move(msg), label->name, std::move(holes));
   }
 
   // Where errors are muted, nothing was reported to recover from.

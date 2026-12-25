@@ -977,6 +977,58 @@ TEST(ErrorTest, Message_of_a_later_alternative_does_not_hide_the_error) {
   EXPECT_EQ("bad arguments", syntax_error(pg, "x(;"));
 }
 
+// The message of a label whose recovery fails stands for the failure of what
+// the label is on, however far that went, and for no other.
+TEST(ErrorTest, Message_of_a_label_that_does_not_recover) {
+  auto error = [](const std::string &expression, const char *input) {
+    parser pg("S <- " + expression + R"(
+      X   <- 'a' 'b'
+      err <- 'z' { error_message "bad X" }
+      all <- .* { error_message "bad X" }
+    )");
+    EXPECT_TRUE(!!pg) << expression;
+    return syntax_error(pg, input);
+  };
+  const auto expects_c = "syntax error, unexpected 'd', expecting 'c'.";
+
+  // An alternative tried before went further.
+  EXPECT_EQ(expects_c, error("'ab' 'c' / 'x'^err", "abd"));
+  EXPECT_EQ(expects_c, error("'ab' 'c' / ('x' / %recover(err))", "abd"));
+
+  // The failure is that of what the label is on.
+  EXPECT_EQ("bad X", error("'x'^err", "ab"));
+  EXPECT_EQ("bad X", error("X^err", "ac"));
+  EXPECT_EQ("bad X", error("X / %recover(err)", "ac"));
+  EXPECT_EQ("bad X", error("'ab' 'c' / X^err", "ac"));
+
+  // A recovered error is reported where the label is.
+  EXPECT_EQ("bad X", error("'ab' 'c' / 'x'^all", "abd"));
+}
+
+TEST(ErrorTest, Message_of_a_label_in_the_whitespace_that_does_not_recover) {
+  parser pg(R"(
+    S           <- T 'z' / 'x' 'w'
+    T           <- < 'x' '/*b' >
+    %whitespace <- ([ ] / Comment)*
+    Comment     <- '/*' [a]* '*/'^err
+    err         <- 'z' { error_message "unterminated comment" }
+  )");
+  ASSERT_TRUE(!!pg);
+
+  EXPECT_EQ("syntax error, unexpected 'q', expecting 'z'.",
+            syntax_error(pg, "x/*bq"));
+}
+
+TEST(ErrorTest, Message_of_a_label_reads_no_capture_of_its_recovery) {
+  parser pg(R"(
+    S   <- $x<'a'> 'x'^err
+    err <- $x<.*> { error_message "after '%{x}'" }
+  )");
+  ASSERT_TRUE(!!pg);
+
+  EXPECT_EQ("after 'a'", syntax_error(pg, "abd"));
+}
+
 // Nothing in the whitespace gives a message: Comment fails wherever the
 // whitespace stops.
 TEST(ErrorTest, Message_of_a_whitespace_rule_is_not_given) {

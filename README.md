@@ -916,7 +916,7 @@ CODE        <- < '0x' [a-fA-F0-9]+ > { error_message 'code format error...' }
 custom_message.txt:1:8: code format error...
 ```
 
-A definition's message stands for its failure where that failure is the error: when the parse fails further on, or an alternative tried before it went further, the error there is reported instead. A rule tried wherever whitespace may be fails at nearly every position, so no definition in `%whitespace` gives a message. To report an unterminated comment, give the comment rule a recovery label instead, which reports wherever whitespace is skipped, in `%whitespace` or in a rule of your own:
+A definition's message stands for its failure where that failure is the error: when the parse fails further on, or an alternative tried before it went further, the error there is reported instead. So does the message of `label` in `exp^label`, for the failure of `exp`, where the recovery expression fails too. A rule tried wherever whitespace may be fails at nearly every position, so no definition in `%whitespace` gives a message. To report an unterminated comment, give the comment rule a recovery label instead, which reports wherever whitespace is skipped, in `%whitespace` or in a rule of your own:
 
 ```peg
 Comment      <- '/*' (!'*/' .)* '*/'^unterminated
