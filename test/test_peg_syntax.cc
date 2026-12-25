@@ -550,18 +550,25 @@ TEST(GrammarRejectionTest, Reject_out_of_order_class_range) {
 }
 
 TEST(GrammarRejectionTest, Reject_deeply_nested_grammar) {
-  auto nested = [](size_t depth) {
-    return "S <- " + std::string(depth, '(') + "'a'" + std::string(depth, ')');
+  auto nested = [](size_t depth, const std::string &open) {
+    std::string grammar = "S <- ";
+    for (size_t i = 0; i < depth; i++) {
+      grammar += open;
+    }
+    return grammar + "'a'" + std::string(depth, ')') + "\nM(x) <- x";
   };
 
-  parser pg;
-  std::string message;
-  pg.set_logger([&](size_t, size_t, const std::string &msg) { message = msg; });
-  EXPECT_FALSE(pg.load_grammar(nested(20000)));
-  EXPECT_EQ("exceeded the maximum nesting depth of 400", message);
+  for (const auto &open : {"(", "M("}) {
+    parser pg;
+    std::string message;
+    pg.set_logger(
+        [&](size_t, size_t, const std::string &msg) { message = msg; });
+    EXPECT_FALSE(pg.load_grammar(nested(20000, open))) << open;
+    EXPECT_EQ("exceeded the maximum nesting depth of 400", message) << open;
 
-  ASSERT_TRUE(pg.load_grammar(nested(50)));
-  EXPECT_TRUE(pg.parse("a"));
+    ASSERT_TRUE(pg.load_grammar(nested(50, open))) << open;
+    EXPECT_TRUE(pg.parse("a")) << open;
+  }
 }
 
 TEST(GrammarRejectionTest, Reject_out_of_range_repetition_count) {
