@@ -554,6 +554,31 @@ TEST(GeneralTest, Word_expression_dictionary_entry_that_is_not_a_word) {
   EXPECT_FALSE(parser.parse("x1"));
 }
 
+TEST(GeneralTest, Word_expression_dictionary_falls_back_to_a_shorter_word) {
+  auto grammar = R"(
+    S       <- Kw Rest
+    Kw      <- 'is' | 'is-a' | 'is-a-b'
+    Rest    <- < [-a-z]* >
+    %word   <- [a-z]+
+  )";
+  parser pg(grammar);
+  pg.enable_ast();
+
+  auto matched = [&](const char *input) {
+    std::shared_ptr<Ast> ast;
+    return pg.parse(input, ast) ? std::string(ast->nodes[1]->token) : "fail";
+  };
+
+  // The character after 'is-a' goes on the word, so 'is' is taken
+  EXPECT_EQ("-abc", matched("is-abc"));
+  // Only as far back as needed: 'is-a-b' fails and 'is-a' passes
+  EXPECT_EQ("-bc", matched("is-a-bc"));
+  // The longest one that ends at a word boundary still wins
+  EXPECT_EQ("", matched("is-a"));
+  // No entry ends at a word boundary
+  EXPECT_FALSE(pg.parse("isa"));
+}
+
 // A %word of one case of the letters: whether a keyword that ignores case is
 // checked for a word boundary does not depend on how it is spelled, on how
 // it is written (a literal, a choice, a dictionary), or on the case of the

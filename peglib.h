@@ -5731,16 +5731,9 @@ inline size_t Dictionary::parse_core(const char *s, size_t n,
   size_t id;
   auto i = trie_.match(s, n, id);
 
-  if (i == 0) {
-    c.set_error_pos(s);
-    return kFail;
-  }
-
-  vs.choice_count_ = choice_count;
-  vs.choice_ = id;
-
-  // Word check
-  if (c.wordOpe && continues_word(c, s + i, n - i)) {
+  // Word check: the longest entry that passes it. One that fails it leaves the
+  // shorter ones to try, as in a choice of literals
+  while (i > 0 && c.wordOpe && continues_word(c, s + i, n - i)) {
     std::call_once(init_is_word_, [&]() {
       const auto &words = trie_.words();
       is_word_.resize(words.size());
@@ -5748,11 +5741,17 @@ inline size_t Dictionary::parse_core(const char *s, size_t n,
         is_word_[k] = is_word_literal(c, words[k], trie_.ignore_case());
       }
     });
-    if (is_word_[id]) {
-      c.set_error_pos(s);
-      return kFail;
-    }
+    if (!is_word_[id]) { break; }
+    i = trie_.match(s, i - 1, id);
   }
+
+  if (i == 0) {
+    c.set_error_pos(s);
+    return kFail;
+  }
+
+  vs.choice_count_ = choice_count;
+  vs.choice_ = id;
 
   // Skip whitespace
   auto wl = c.skip_whitespace(s + i, n - i, vs, dt);
