@@ -1100,8 +1100,9 @@ parser2["TOKEN"] = [](const SemanticValues& vs) { /* ... */ };
 Notes:
 
 - Only the grammar *structure* is serialized. Semantic actions, `enable_ast()`,
-  and other callbacks are **not** included and must be re-applied after
-  `load_blob`.
+  other callbacks and the limit set by `set_max_depth` (see
+  [Limit nesting depth](#limit-nesting-depth)) are **not** included and must be
+  re-applied after `load_blob`.
 - First-sets are recomputed on load, and references are resolved by name.
 - A rule whose whole body is a `usr` operator, such as one given in
   [Adjust definitions](#adjust-definitions), is stored by name only, since its
