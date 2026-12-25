@@ -9414,7 +9414,13 @@ private:
       return PredefinedClass{*ranges, negated};
     };
     g["Char"] = [](const SemanticValues &vs) {
-      return resolve_escape_sequence(vs.sv().data(), vs.sv().length(), false);
+      auto s = resolve_escape_sequence(vs.sv().data(), vs.sv().length(), false);
+      // Only a \u escape of a surrogate, which has no encoding, leaves nothing
+      if (s.empty()) {
+        throw SyntaxErrorException("a \\u escape names a surrogate...",
+                                   vs.line_info());
+      }
+      return s;
     };
 
     g["RepetitionRange"] = [](const SemanticValues &vs) {

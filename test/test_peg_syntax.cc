@@ -549,6 +549,29 @@ TEST(GrammarRejectionTest, Reject_out_of_order_class_range) {
   EXPECT_EQ("character range is out of order...", message);
 }
 
+TEST(GrammarRejectionTest, Reject_surrogate_escape) {
+  for (const auto *grammar : {
+           R"(S <- [\uD800])",
+           R"(S <- [^\u0DFFF])",
+           R"(S <- [a-\u00D800])",
+           R"(S <- 'a\uD800-b')",
+           R"(S <- "\uD800"i)",
+           R"(S <- 'a' | '\uD800')",
+           R"(S <- 'a' { error_message "\uD800" })",
+       }) {
+    parser pg;
+    std::string message;
+    pg.set_logger(
+        [&](size_t, size_t, const std::string &msg) { message = msg; });
+    EXPECT_FALSE(pg.load_grammar(grammar)) << grammar;
+    EXPECT_EQ("a \\u escape names a surrogate...", message) << grammar;
+  }
+
+  // The code points on both sides of the surrogates
+  parser pg(R"(S <- [\uD7FF] '\uE000')");
+  EXPECT_TRUE(pg.parse("\xED\x9F\xBF\xEE\x80\x80"));
+}
+
 TEST(GrammarRejectionTest, Reject_deeply_nested_grammar) {
   auto nested = [](size_t depth, const std::string &open) {
     std::string grammar = "S <- ";
