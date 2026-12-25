@@ -40,6 +40,7 @@
 #include <cstdlib>
 #endif
 #include <cstring>
+#include <forward_list>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -1359,28 +1360,36 @@ struct ErrorInfo {
     boundary_ = events_.size();
   }
 
-  // What the innermost memoized parse noted is kept for its memo, `key`,
-  // in place of what a parse of a memo made before with the same key kept.
-  void close_frame(const RuleCall &key) {
+  // What a memoized parse noted, which its memo holds
+  struct Noted {
+    size_t record = no_record;
+    size_t generation = 0;
+  };
+
+  Noted close_frame() {
     auto span = span_of(frames_.back());
     frames_.pop_back();
     boundary_ = events_.size();
-    if (span.begin < span.end) {
-      records_.push_back(span);
-      keep_record(key, records_.size() - 1);
-    } else if (!record_slots_.empty()) {
-      auto &slot = record_slots_[slot_of(key)];
-      if (slot.generation == generation_) { slot.record = no_record; }
-    }
+    if (span.begin == span.end) { return {}; }
+    records_.push_back(span);
+    return {records_.size() - 1, generation_};
   }
 
-  // Notes again what was kept for the memo `key`, under `token_rule` if
-  // there is one.
-  void replay(const RuleCall &key, const Definition *token_rule) {
-    if (record_slots_.empty()) { return; }
+  // Keeps it for the packrat memo `key`.
+  void keep(const RuleCall &key, const Noted &noted) {
+    if (noted.record != no_record) { keep_record(key, noted.record); }
+  }
+  Noted kept(const RuleCall &key) const {
+    if (record_slots_.empty()) { return {}; }
     const auto &slot = record_slots_[slot_of(key)];
-    if (slot.generation == generation_ && slot.record != no_record) {
-      note({Kind::replay, {}, nullptr, token_rule, nullptr, 0, 0, slot.record});
+    return {slot.record, slot.generation};
+  }
+
+  // Notes it again, under `token_rule` if there is one.
+  void replay(const Noted &noted, const Definition *token_rule) {
+    if (noted.generation == generation_ && noted.record != no_record) {
+      note(
+          {Kind::replay, {}, nullptr, token_rule, nullptr, 0, 0, noted.record});
     }
   }
 
@@ -1988,15 +1997,21 @@ public:
   using Captures = std::vector<std::pair<std::string_view, std::string_view>>;
   Captures capture_entries;
 
+  // What a match read of the captures made before it: their texts, or that
+  // there was none of the name.
+  using CaptureReads =
+      std::map<std::string_view, std::optional<std::string_view>>;
+
   // Takes the captures made since there were `count`: the last of each name,
   // which is all that a back reference can read.
-  Captures take_captures(size_t count) {
-    Captures taken;
+  std::unique_ptr<Captures> take_captures(size_t count) {
+    if (capture_entries.size() == count) { return nullptr; }
+    auto taken = std::make_unique<Captures>();
     while (capture_entries.size() > count) {
       auto &entry = capture_entries.back();
-      if (std::none_of(taken.begin(), taken.end(),
+      if (std::none_of(taken->begin(), taken->end(),
                        [&](const auto &x) { return x.first == entry.first; })) {
-        taken.push_back(std::move(entry));
+        taken->push_back(std::move(entry));
       }
       capture_entries.pop_back();
     }
@@ -2143,9 +2158,9 @@ public:
   // parse does to the parse around it, which every use of it does.
   struct GrownMatch {
     RuleMatch match;
-    std::string_view skip; // skip_at_end
-    Captures captures;
-    bool cuts = false; // the choice around the match
+    std::string_view skip;              // skip_at_end
+    std::unique_ptr<Captures> captures; // null for none, as mostly
+    bool cuts = false;                  // the choice around the match
   };
 
   // Left recursion support
@@ -2169,10 +2184,10 @@ public:
     return {&rule, a_s, skips_no_whitespace};
   }
 
-  // Parses what the memo of `call` will hold, and keeps what the parse notes
-  // with the memo (ErrorInfo::open_frame) if it makes one. In the parse, a
-  // failure is named by the outermost token rule in it.
-  template <typename T> void parse_memoized(const RuleCall &call, T parse) {
+  // Parses what a memo will hold, and returns what the parse noted, for the
+  // memo to keep (ErrorInfo::open_frame). In the parse, a failure is named by
+  // the outermost token rule in it.
+  template <typename T> ErrorInfo::Noted parse_memoized(T parse) {
     auto keeps = collects_expected_tokens();
     auto outer = outer_token_rule;
     if (keeps) {
@@ -2180,27 +2195,44 @@ public:
       outer_token_rule = static_cast<size_t>(-1);
     }
     parse();
-    if (keeps) {
-      outer_token_rule = outer;
-      error_info.close_frame(call);
-    }
+    if (!keeps) { return {}; }
+    outer_token_rule = outer;
+    return error_info.close_frame();
   }
 
   static constexpr size_t no_growth = static_cast<size_t>(-1);
 
-  // Confirmed matches of left-recursive rules. One built from the seed of a
-  // rule growing around it, growing[built_from], goes when that seed changes
-  // or stops growing. A match is kept wherever it is parsed: each round of
-  // growing a rule parses the rules below it again at its position, and
-  // without their matches would grow them again. One parsed where no failure
-  // is noted (notes_failures) notes none, so it is reused only where none
-  // are noted either, and growing the rule again where they are replaces it.
-  struct LRMemo {
-    GrownMatch grown;
-    size_t built_from;
-    bool notes_failures;
+  // The growths of left-recursive rules in the order they started, and the
+  // matches reused. `end` is past what grew, or was reused, inside.
+  struct Grown {
+    RuleCall call;
+    size_t made_by; // the growth itself, or the one whose match was reused
+    size_t end;
   };
-  std::map<RuleCall, LRMemo> lr_memo;
+  std::vector<Grown> grown;
+
+  // A confirmed match of a left-recursive rule, or its failure, with what its
+  // parse read of the parse around it. It is what parsing the rule would make
+  // wherever that is the same (reusable): the captures, and which of the rules
+  // that it grew are growing already, since those would give their seeds.
+  struct LRMemo {
+    GrownMatch match;
+    std::unique_ptr<CaptureReads> reads; // null for none, as mostly
+    size_t made_by;                      // in `grown`, which has its call
+    size_t noted_at;                     // where `grown` last has it
+    bool notes_failures; // Without them it cannot stand in where they are noted
+    ErrorInfo::Noted noted;
+  };
+  using LRMemos = std::forward_list<LRMemo>; // Those at one position
+  LRMemo *find_memo(LRMemos &memos, const RuleCall &call) const {
+    for (auto &memo : memos) {
+      if (grown[memo.made_by].call == call) { return &memo; }
+    }
+    return nullptr;
+  }
+  // Those built from no seed, by position, which may be in a literal of the
+  // grammar (see is_word_literal)
+  std::unordered_map<const char *, LRMemos> lr_memos;
 
   // The left-recursive rules growing their seeds, innermost last. A rule
   // parsed inside another starts at or after it, so the ones growing where
@@ -2212,8 +2244,10 @@ public:
     GrownMatch seed;
     // The innermost growth around this one whose seed its parse used.
     size_t built_from;
-    // The confirmed matches built from this seed.
-    std::vector<RuleCall> built;
+    size_t started;         // in `grown`
+    size_t captured_before; // the number of captures then
+    LRMemos built{};        // The confirmed matches built from this seed
+    std::unique_ptr<CaptureReads> reads{};
   };
   std::vector<Growth> growing;
 
@@ -2232,11 +2266,40 @@ public:
     }
   }
 
-  void forget_built(size_t i) {
-    for (const auto &call : growing[i].built) {
-      lr_memo.erase(call);
+  // Whether a rule has started to grow at the position since `grown` last had
+  // the memo. Unless one has, none of those growing here grew inside the match,
+  // and it is among what grew inside them.
+  bool grows_since_noted(const LRMemo &memo, const char *pos) const {
+    return !growing.empty() && growing.back().call.pos == pos &&
+           growing.back().started > memo.noted_at;
+  }
+
+  bool reusable(const LRMemo &memo, const char *pos) const {
+    return (memo.notes_failures || !notes_failures()) &&
+           (!memo.reads || reads_the_same(*memo.reads)) &&
+           !(grows_since_noted(memo, pos) && grew_growing(memo.made_by, pos));
+  }
+
+  // Whether a rule growing at the position grew inside the growth too.
+  CPPPEGLIB_NOINLINE bool grew_growing(size_t growth, const char *pos) const {
+    std::set<size_t> seen;
+    std::vector<size_t> growths{growth};
+    while (!growths.empty()) {
+      auto i = growths.back();
+      growths.pop_back();
+      if (!seen.insert(i).second) { continue; }
+      for (const auto end = grown[i].end; i < end;) {
+        const auto &g = grown[i];
+        if (g.call.pos != pos) {
+          i = g.end; // What grew inside started later still
+          continue;
+        }
+        if (growth_of(g.call) != no_growth) { return true; }
+        if (g.made_by != i) { growths.push_back(g.made_by); }
+        i++;
+      }
     }
-    growing[i].built.clear();
+    return false;
   }
 
   // The instances of the macros this parse calls: their bodies with the
@@ -2593,13 +2656,42 @@ public:
     }
   }
 
-  // The text of the latest capture of `name`, or null
-  const std::string_view *find_capture(std::string_view name) const {
-    for (auto it = capture_entries.rbegin(); it != capture_entries.rend();
-         ++it) {
-      if (it->first == name) { return &it->second; }
+  // The number of captures up to the latest of `name`, or 0
+  size_t last_capture(std::string_view name) const {
+    auto count = capture_entries.size();
+    while (count > 0 && capture_entries[count - 1].first != name) {
+      count--;
     }
-    return nullptr;
+    return count;
+  }
+
+  // The text of the latest capture of `name`, if any
+  std::optional<std::string_view> find_capture(std::string_view name) const {
+    const auto count = last_capture(name);
+    if (!count) { return std::nullopt; }
+    return capture_entries[count - 1].second;
+  }
+
+  bool reads_the_same(const CaptureReads &reads) const {
+    return std::all_of(reads.begin(), reads.end(), [&](const auto &read) {
+      return find_capture(read.first) == read.second;
+    });
+  }
+
+  // What a back reference reads. What the rules growing around it match then
+  // depends on it, unless they captured it themselves. Where one has read it
+  // already, so have the ones around that.
+  std::optional<std::string_view> read_capture(std::string_view name) {
+    const auto count = last_capture(name);
+    const auto text =
+        count ? std::make_optional(capture_entries[count - 1].second)
+              : std::nullopt;
+    for (auto g = growing.rbegin(); g != growing.rend(); ++g) {
+      if (count > g->captured_before) { break; }
+      if (!g->reads) { g->reads = std::make_unique<CaptureReads>(); }
+      if (!g->reads->emplace(name, text).second) { break; }
+    }
+    return text;
   }
 
   // Reads the placeholders of the custom message `msg`, once, so that what is
@@ -2670,11 +2762,21 @@ public:
   // What a left-recursive rule matches at a position. Entered again where it
   // is being parsed, it gets the match found so far, its seed, and it is
   // parsed again for as long as that makes the seed grow. Its confirmed match
-  // is reused, but one built from the seed of a rule growing around it only
-  // while that rule grows the same seed.
+  // is reused wherever parsing the rule again would make the same one
+  // (reusable).
   template <typename T>
   void reuse_or_grow(const char *a_s, const Holder &rule, RuleMatch &match,
                      T parse);
+
+  // The parts of it that do not parse, out of line so that they take no stack
+  // where rules nest
+  bool reuse_match(const RuleCall &call, RuleMatch &match);
+  bool reuse_match(const RuleCall &call, LRMemos &memos, RuleMatch &match);
+  void start_growing(const RuleCall &call);
+  bool take_round(GrownMatch &round);
+  void confirm_match(const ErrorInfo::Noted &noted, RuleMatch &match);
+  void use_match(const GrownMatch &m, RuleMatch &match);
+  void use_confirmed(const GrownMatch &m, RuleMatch &match);
 
   // Semantic values
   SemanticValues &push_semantic_values_scope() {
@@ -6613,7 +6715,7 @@ inline bool Repetition::operand_cannot_start(const char *s, size_t n,
 inline size_t BackReference::parse_core(const char *s, size_t n,
                                         SemanticValues &vs, Context &c,
                                         std::any &dt) const {
-  if (auto lit = c.find_capture(name_)) {
+  if (auto lit = c.read_capture(name_)) {
     std::once_flag init_is_word;
     auto is_word = false;
     static const std::string empty;
@@ -7819,7 +7921,9 @@ inline void Context::reuse_or_parse(const char *a_s, const Definition &rule,
         (*packrat_stats)[def_id].hits++;
       }
       read_memo(idx, rule_use[def_id], match);
-      if (collects_expected_tokens()) { error_info.replay(call, token_rule()); }
+      if (collects_expected_tokens()) {
+        error_info.replay(error_info.kept(call), token_rule());
+      }
       return;
     }
   }
@@ -7829,7 +7933,7 @@ inline void Context::reuse_or_parse(const char *a_s, const Definition &rule,
     auto save = std::exchange(active, a_s);
     auto se = scope_exit([&]() { active = save; });
     if (slot >= 0) {
-      parse_memoized(call, [&]() { parse(match); });
+      error_info.keep(call, parse_memoized([&]() { parse(match); }));
     } else {
       parse(match);
     }
@@ -7838,83 +7942,131 @@ inline void Context::reuse_or_parse(const char *a_s, const Definition &rule,
   if (slot >= 0) { memoize(idx, rule_use[def_id], match.len, match.val); }
 }
 
+inline void Context::use_match(const GrownMatch &m, RuleMatch &match) {
+  match = m.match;
+  use_skip(m.skip);
+  if (m.captures) {
+    capture_entries.insert(capture_entries.end(), m.captures->begin(),
+                           m.captures->end());
+  }
+}
+
+// A cut commits the choice around the match only once it is confirmed: with a
+// seed, the rule is still to try its other alternatives.
+inline void Context::use_confirmed(const GrownMatch &m, RuleMatch &match) {
+  use_match(m, match);
+  if (m.cuts) { cut_stack.back() = true; }
+}
+
+CPPPEGLIB_NOINLINE inline bool Context::reuse_match(const RuleCall &call,
+                                                    RuleMatch &match) {
+  for (auto i = growing.size(); i-- > 0 && growing[i].call.pos == call.pos;) {
+    if (growing[i].call == call) {
+      use_match(growing[i].seed, match);
+    } else if (!reuse_match(call, growing[i].built, match)) {
+      continue;
+    }
+    use_seed(i);
+    return true;
+  }
+  return reuse_match(call, lr_memos[call.pos], match);
+}
+
+inline bool Context::reuse_match(const RuleCall &call, LRMemos &memos,
+                                 RuleMatch &match) {
+  auto *found = find_memo(memos, call);
+  if (!found || !reusable(*found, call.pos)) { return false; }
+  auto &memo = *found;
+  if (grows_since_noted(memo, call.pos)) {
+    memo.noted_at = grown.size();
+    grown.push_back({call, memo.made_by, grown.size() + 1});
+  }
+  if (memo.reads) {
+    for (const auto &read : *memo.reads) {
+      read_capture(read.first);
+    }
+  }
+  use_confirmed(memo.match, match);
+  if (collects_expected_tokens()) {
+    error_info.replay(memo.noted, token_rule());
+  }
+  return true;
+}
+
+CPPPEGLIB_NOINLINE inline void Context::start_growing(const RuleCall &call) {
+  assert(growing.empty() || growing.back().call.pos <= call.pos);
+  const auto started = grown.size();
+  grown.push_back({call, started, started});
+  // The seed starts as a failure.
+  growing.push_back(
+      {call, GrownMatch(), no_growth, started, capture_entries.size()});
+}
+
+// Takes what a round of the rule growing innermost matched as its seed, if it
+// is the first or longer than the seed. Returns whether to parse another.
+CPPPEGLIB_NOINLINE inline bool Context::take_round(GrownMatch &round) {
+  auto &growth = growing.back();
+  const auto len = growth.seed.match.len;
+  const auto matches = success(round.match.len);
+  growth.built.clear();
+  if (success(len) && (!matches || round.match.len <= len)) { return false; }
+  if (matches) { retain_ast(round.match.val); }
+  growth.seed = std::move(round);
+  return matches;
+}
+
+// The match of the rule growing innermost, or its failure, is confirmed, so
+// the rule is not seeded here again.
+CPPPEGLIB_NOINLINE inline void
+Context::confirm_match(const ErrorInfo::Noted &noted, RuleMatch &match) {
+  auto &growth = growing.back();
+  use_confirmed(growth.seed, match);
+
+  grown[growth.started].end = grown.size();
+  auto &memos = growth.built_from == no_growth
+                    ? lr_memos[growth.call.pos]
+                    : growing[growth.built_from].built;
+  auto *memo = find_memo(memos, growth.call);
+  if (!memo) { memo = &memos.emplace_front(); }
+  *memo = {std::move(growth.seed), std::move(growth.reads), growth.started,
+           growth.started,         notes_failures(),        noted};
+}
+
 template <typename T>
 inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
                                    RuleMatch &match, T parse) {
   auto call = call_of(rule, a_s);
+  if (reuse_match(call, match)) { return; }
 
-  auto use_match = [&](const GrownMatch &grown) {
-    match = grown.match;
-    use_skip(grown.skip);
-    capture_entries.insert(capture_entries.end(), grown.captures.begin(),
-                           grown.captures.end());
-  };
-  // A cut commits the choice around the match only once it has grown: a seed
-  // is still to be tried with the other alternatives of its rule.
-  auto use_grown = [&](const GrownMatch &grown) {
-    use_match(grown);
-    if (grown.cuts) { cut_stack.back() = true; }
-  };
-
-  if (auto i = growth_of(call); i != no_growth) {
-    use_match(growing[i].seed);
-    use_seed(i);
-    return;
-  }
-  if (auto it = lr_memo.find(call);
-      it != lr_memo.end() && (it->second.notes_failures || !notes_failures())) {
-    const auto &m = it->second;
-    use_grown(m.grown);
-    if (m.built_from != no_growth) { use_seed(m.built_from); }
-    if (collects_expected_tokens()) { error_info.replay(call, token_rule()); }
-    return;
-  }
-
-  assert(growing.empty() || growing.back().call.pos <= a_s);
-  // The seed starts as a failure. Held by index: growing grows in the parse.
-  growing.push_back({call, GrownMatch(), no_growth, {}});
+  start_growing(call);
+  // Held by index: growing grows in the parse.
+  const auto i = growing.size() - 1;
   auto pop = scope_exit([&]() { growing.pop_back(); });
-  auto i = growing.size() - 1;
 
   // Every round starts at a_s, with the whitespace that was skipped before it,
   // and leaves nothing behind but what it returns.
-  auto parse_round = [&, skip_before = last_skip,
-                      captured_before = capture_entries.size()]() {
-    GrownMatch round;
+  auto parse_round = [&, skip_before = last_skip](GrownMatch &round) {
     {
       auto cuts = contain_cuts();
       if (has_cut) { cut_stack.back() = false; }
       parse(round.match);
       round.cuts = has_cut && cut_stack.back();
     }
-    round.captures = take_captures(captured_before);
+    round.captures = take_captures(growing[i].captured_before);
     if (success(round.match.len)) {
       round.skip = skip_at_end(a_s, round.match.len);
     }
     last_skip = skip_before;
-    return round;
   };
 
-  parse_memoized(call, [&]() {
-    growing[i].seed = parse_round();
-    while (success(growing[i].seed.match.len)) {
-      retain_ast(growing[i].seed.match.val);
-      forget_built(i);
-      auto grown = parse_round();
-      if (!success(grown.match.len) ||
-          grown.match.len <= growing[i].seed.match.len) {
-        break;
-      }
-      growing[i].seed = std::move(grown);
+  auto noted = parse_memoized([&]() {
+    while (true) {
+      GrownMatch round;
+      parse_round(round);
+      if (!take_round(round)) { break; }
     }
-    forget_built(i);
   });
-  use_grown(growing[i].seed);
-
-  // Confirmed, a failure too, so the rule is not seeded here again
-  auto built_from = growing[i].built_from;
-  lr_memo[call] = {std::move(growing[i].seed), built_from, notes_failures()};
-  if (built_from != no_growth) { growing[built_from].built.push_back(call); }
+  confirm_match(noted, match);
 }
 
 // Compute which rules packrat parsing memoizes: the rules that alternatives of
@@ -8203,7 +8355,7 @@ inline void Definition::select_packrat_rules() const {
     const auto &ws = whitespace.result;
 
     // The rules that can have a memo. A macro parses in its caller's scope,
-    // and a left-recursive rule keeps its matches in lr_memo instead, which
+    // and a left-recursive rule keeps its matches in an LRMemo instead, which
     // counts as keeping a memo, except a macro's: its instances keep apart.
     std::vector<bool> memoizable(def_count, false);
     std::vector<bool> keeps_memo(def_count, false);
