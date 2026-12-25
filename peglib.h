@@ -9699,6 +9699,14 @@ private:
                              Log log, std::string requested_start,
                              bool enable_left_recursion = true) {
     s = input_start(s, n);
+
+    constexpr std::string_view byte_order_mark = "\xEF\xBB\xBF";
+    if (std::string_view(s, n).substr(0, byte_order_mark.size()) ==
+        byte_order_mark) {
+      s += byte_order_mark.size();
+      n -= byte_order_mark.size();
+    }
+
     Data data;
     auto &grammar = *data.grammar;
 

@@ -817,7 +817,7 @@ The function given to `usr` gets the input from the current position, `s`, and i
 Unicode support
 ---------------
 
-cpp-peglib accepts UTF8 text. `.` matches a Unicode codepoint. Also, it supports `\u` followed by four to six hex digits, up to `\u10FFFF`. A surrogate (`\uD800` to `\uDFFF`) is not a character, and a grammar with one is rejected. Bytes that are not well-formed UTF-8 match neither `.` nor a character class, negated or not, and errors count each such byte as one column.
+cpp-peglib accepts UTF8 text. `.` matches a Unicode codepoint. Also, it supports `\u` followed by four to six hex digits, up to `\u10FFFF`. A surrogate (`\uD800` to `\uDFFF`) is not a character, and a grammar with one is rejected. Bytes that are not well-formed UTF-8 match neither `.` nor a character class, negated or not, and errors count each such byte as one column. A byte order mark at the start of a grammar is skipped.
 
 Columns are counted in two ways. Errors, the ones passed to the logger and to the error reporter, count `col` in Unicode codepoints from the start of the line, as a text editor does. Matches count it in bytes: the column of `SemanticValues::line_info()` and the `column` of an AST node. The `position` of an `ErrorReport` and of an AST node is a byte offset in the input in both cases.
 

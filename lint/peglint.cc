@@ -156,10 +156,9 @@ int main(int argc, const char **argv) {
   {
     using namespace peg;
     auto &grammar = parser.get_grammar();
-    const char *source_start = syntax.data();
 
     auto warn = [&](const Definition &def, const string &msg) {
-      auto pos = line_info(source_start, def.s_);
+      auto pos = def.line_;
       cerr << syntax_path << ":" << pos.first << ":" << pos.second << ": "
            << msg << endl;
     };

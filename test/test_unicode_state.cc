@@ -29,6 +29,26 @@ TEST(UnicodeTest, Japanese_character) {
   EXPECT_FALSE(parser.parse(u8R"(サーバー。)"));
 }
 
+TEST(UnicodeTest, Byte_order_mark_before_a_grammar) {
+  const std::string bom = "\xEF\xBB\xBF";
+  for (auto before : {"", "\n", "# comment\n"}) {
+    parser pg;
+    ASSERT_TRUE(pg.load_grammar(bom + before + "S <- 'a' 'b'", "S")) << before;
+    EXPECT_TRUE(pg.parse("ab")) << before;
+  }
+
+  parser directive(bom + "%whitespace <- ' '*  S <- 'a' 'b'");
+  ASSERT_TRUE(!!directive);
+  EXPECT_TRUE(directive.parse("a b"));
+
+  parser wrong;
+  size_t column = 0;
+  wrong.set_logger(
+      [&](size_t, size_t col, const std::string &) { column = col; });
+  EXPECT_FALSE(wrong.load_grammar(bom + "S <- 'a' )"));
+  EXPECT_EQ(10, column);
+}
+
 TEST(UnicodeTest, dot_with_a_code) {
   peg::parser parser(" S <- 'a' . 'b' ");
   EXPECT_TRUE(parser.parse(u8R"(aあb)"));
