@@ -149,7 +149,7 @@ PrecedenceInfo <- PrecedenceAssoc (~SpacesOom  PrecedenceOpe)+
 PrecedenceOpe <-
 	['] <(!(Space /  ['])  Char)*> [']
 	/ ["] <(!(Space /  ["])  Char)*> ["]
-	/ <(!(PrecedenceAssoc /  Space /  '}')  . )+>
+	/ <(!(PrecedenceAssoc /  Space /  '}' /  ';')  . )+>
 PrecedenceAssoc <-  [LR]
 
 # Error message instruction

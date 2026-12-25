@@ -566,7 +566,7 @@ Rule <- Atom (Operator Atom)* {
 }
 ```
 
-*precedence* instruction contains precedence info entries. Each entry starts with *associativity* which is 'L' (left) or 'R' (right), then operator *literal* tokens follow. The first entry binds the loosest, and each entry after it binds more tightly. An operator that contains `L`, `R` or `}`, such as `OR`, is quoted as `'...'` or `"..."`.
+*precedence* instruction contains precedence info entries. Each entry starts with *associativity* which is 'L' (left) or 'R' (right), then operator *literal* tokens follow. The first entry binds the loosest, and each entry after it binds more tightly. An operator that contains `L`, `R`, `}` or `;`, such as `OR`, is quoted as `'...'` or `"..."`.
 
 Left Recursive Grammars
 -----------------------

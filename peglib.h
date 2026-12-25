@@ -9066,8 +9066,9 @@ private:
             seq(cls("\""),
                 tok(zom(seq(npd(cho(g["Space"], cls("\""))), g["Char"]))),
                 cls("\"")),
-            tok(oom(seq(npd(cho(g["PrecedenceAssoc"], g["Space"], chr('}'))),
-                        dot()))));
+            tok(oom(seq(
+                npd(cho(g["PrecedenceAssoc"], g["Space"], chr('}'), chr(';'))),
+                dot()))));
     g["PrecedenceAssoc"] <= cls("LR");
 
     // Error message instruction

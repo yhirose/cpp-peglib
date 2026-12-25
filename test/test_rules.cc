@@ -632,6 +632,24 @@ TEST(PrecedenceTest, Precedence_climbing_error3) {
   EXPECT_FALSE(ret);
 }
 
+TEST(PrecedenceTest, Precedence_climbing_followed_by_another_instruction) {
+  // The operators end at the separator, unless it is quoted.
+  for (std::string precedence : {"L +; ", "L + ; ", "L + ';'; "}) {
+    parser pg("E <- N (O N)* { precedence " + precedence + "ast_name: Expr }" +
+              R"(
+      N <- < [0-9]+ >
+      O <- < '+' / ';' >
+    )");
+    ASSERT_TRUE(!!pg) << precedence;
+    pg.enable_ast();
+    std::shared_ptr<Ast> ast;
+    EXPECT_TRUE(pg.parse("1+2", ast)) << precedence;
+    EXPECT_EQ("Expr", ast ? ast->name : "") << precedence;
+    EXPECT_EQ(precedence.find("';'") != std::string::npos, pg.parse("1;2"))
+        << precedence;
+  }
+}
+
 TEST(PrecedenceTest, Precedence_climbing_does_not_refer_to_grammar_text) {
   std::string grammar = R"(
         EXPRESSION  <-  ATOM (OPERATOR ATOM)* {
