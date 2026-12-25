@@ -4204,17 +4204,19 @@ struct TokenChecker : public TraversalVisitor {
   // The operator is a rule of its own, and the atom stands for the match.
   void visit(PrecedenceClimbing &ope) override { ope.atom_->accept(*this); }
 
-  static bool is_token(Ope &ope) {
-    if (IsLiteralToken::check(ope)) { return true; }
-
-    TokenChecker vis;
-    ope.accept(vis);
-    return vis.has_token_boundary_ || !vis.has_rule_;
-  }
+  static bool is_token(Ope &ope);
 
 private:
+  void add_macro(const Definition *macro) {
+    if (std::find(macros_.begin(), macros_.end(), macro) == macros_.end()) {
+      macros_.push_back(macro);
+    }
+  }
+
+  bool in_macro_ = false;
   bool has_token_boundary_ = false;
   bool has_rule_ = false;
+  std::vector<const Definition *> macros_; // The plain macros called
 };
 
 struct DetectLeftRecursion : public TraversalVisitor {
@@ -6776,13 +6778,45 @@ inline void AssignIDToDefinition::visit(Reference &ope) {
 }
 
 inline void TokenChecker::visit(Reference &ope) {
-  if (ope.is_macro_) {
-    for (const auto &arg : ope.args_) {
-      arg->accept(*this);
-    }
-  } else {
-    has_rule_ = true;
+  if (!ope.is_macro_) {
+    // A macro's parameter stands for an argument, which is visited at the call.
+    if (ope.rule_ || !in_macro_) { has_rule_ = true; }
+    return;
   }
+
+  for (const auto &arg : ope.args_) {
+    arg->accept(*this);
+  }
+  if (!ope.rule_) { return; }
+  if (ope.rule_->is_left_recursive) {
+    has_rule_ = true;
+  } else {
+    add_macro(ope.rule_);
+  }
+}
+
+inline bool TokenChecker::is_token(Ope &ope) {
+  if (IsLiteralToken::check(ope)) { return true; }
+
+  TokenChecker vis;
+  ope.accept(vis);
+  if (vis.has_token_boundary_) { return true; }
+
+  // The rules that the bodies of plain macros name count too. The list grows by
+  // the macros that the bodies call, so that each body is walked once.
+  const auto &macros = vis.macros_;
+  for (size_t i = 0; i < macros.size() && !vis.has_rule_; i++) {
+    TokenChecker body;
+    body.in_macro_ = true;
+    macros[i]->get_core_operator()->accept(body);
+    // A macro with a `<...>` is a token to its caller, whatever it names.
+    if (body.has_token_boundary_) { continue; }
+    vis.has_rule_ = body.has_rule_;
+    for (const auto *macro : body.macros_) {
+      vis.add_macro(macro);
+    }
+  }
+  return !vis.has_rule_;
 }
 
 // A rule that a combinator embeds, without a Reference. Going into it would

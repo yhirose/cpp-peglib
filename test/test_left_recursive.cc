@@ -991,25 +991,25 @@ TEST(LeftRecursionMacroTest, Semantic_values_match_the_plain_rule) {
 }
 
 TEST(LeftRecursionMacroTest, Ast_matches_the_plain_rule) {
-  parser macro(R"(
-        S      <- Sum(N)
+  // The argument, and what the plain rule has in its place
+  for (std::string arg : {"N", "[0-9]"}) {
+    parser macro("S      <- Sum(" + arg + R"()
         Sum(A) <- Sum(A) '+' A / A
         N      <- [0-9]
     )");
-  macro.enable_ast();
+    macro.enable_ast();
 
-  parser plain(R"(
-        S   <- Sum
-        Sum <- Sum '+' N / N
+    parser plain("S   <- Sum\n Sum <- Sum '+' " + arg + " / " + arg + R"(
         N   <- [0-9]
     )");
-  plain.enable_ast();
+    plain.enable_ast();
 
-  std::shared_ptr<Ast> macro_ast;
-  std::shared_ptr<Ast> plain_ast;
-  EXPECT_TRUE(macro.parse("1+2+3", macro_ast));
-  EXPECT_TRUE(plain.parse("1+2+3", plain_ast));
-  EXPECT_EQ(ast_to_s(plain_ast), ast_to_s(macro_ast));
+    std::shared_ptr<Ast> macro_ast;
+    std::shared_ptr<Ast> plain_ast;
+    ASSERT_TRUE(macro.parse("1+2+3", macro_ast)) << arg;
+    ASSERT_TRUE(plain.parse("1+2+3", plain_ast)) << arg;
+    EXPECT_EQ(ast_to_s(plain_ast), ast_to_s(macro_ast)) << arg;
+  }
 }
 
 TEST(LeftRecursionMacroTest, Nested_macro_in_the_cycle) {

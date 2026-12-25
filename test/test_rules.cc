@@ -249,6 +249,45 @@ TEST(MacroTest, Macro_token_check_test) {
   EXPECT_TRUE(parser["T"].is_token());
 }
 
+TEST(MacroTest, Rule_in_a_macro_body_has_a_node) {
+  // Each grammar has the tree of the one after it, which calls no macro. A
+  // macro with a `<...>` counts as a token, not as its body.
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"S <- M('a')\n M(A) <- A N", "S <- 'a' N"},
+      {"S <- M('a')\n M(A) <- K(A)\n K(A) <- A N", "S <- 'a' N"},
+      {"S <- M('a')\n M(A) <- A N M(A)?", "S <- 'a' N ('a' N)?"},
+      {"S <- M('a')\n M(A) <- T(A) N\n T(A) <- < A >", "S <- 'a' N"},
+      {"S <- M('a')\n M(A) <- A '1'", "S <- 'a' '1'"},
+      {"S <- M('a')\n M(A) <- < A > N", "S <- < 'a' > N"},
+      {"S <- T('a') K('')\n T(A) <- < A > K(A)?\n K(A) <- A N", "S <- 'a' N"},
+  };
+  for (const auto &[macro, plain] : cases) {
+    std::string trees[2];
+    for (auto i : {0, 1}) {
+      parser pg((i ? plain : macro) + "\n N <- [0-9]");
+      ASSERT_TRUE(!!pg) << macro;
+      pg.enable_ast();
+      std::shared_ptr<Ast> ast;
+      EXPECT_TRUE(pg.parse("a1", ast)) << macro;
+      if (ast) { trees[i] = ast_to_s(ast); }
+    }
+    EXPECT_EQ(trees[1], trees[0]) << macro;
+  }
+}
+
+// Walked anew at each call, the bodies would take 2^24 walks.
+TEST(MacroTest, Token_check_of_deeply_nested_macros) {
+  std::string grammar = "S <- M0('a')\n M24(A) <- A N\n N <- [0-9]\n";
+  for (int i = 0; i < 24; i++) {
+    auto next = "M" + std::to_string(i + 1) + "(A)";
+    grammar += "M" + std::to_string(i) + "(A) <- " + next + " / '(' " + next +
+               " ')'\n";
+  }
+  parser pg(grammar);
+  ASSERT_TRUE(!!pg);
+  EXPECT_FALSE(pg["S"].is_token());
+}
+
 TEST(MacroTest, Macro_passes_an_arg_to_another_macro) {
   parser parser(R"(
         A    <- B(C)
