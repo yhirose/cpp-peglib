@@ -1115,7 +1115,9 @@ Notes:
   (`serialize_grammar()` throws).
 - `load_blob()` returns `false` on a bad or incompatible blob, or when `rules`
   lacks a rule the blob stores by name or gives it as other than a `usr`
-  operator, and passes the reason to the logger set with `set_logger`.
+  operator, and passes the reason to the logger set with `set_logger`. It
+  expects a blob that `serialize_grammar()` made, and does not repeat all the
+  checks of `load_grammar`, such as the one for a rule defined twice.
 
 ```cpp
 Rules rules = {
