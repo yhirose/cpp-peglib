@@ -8955,10 +8955,10 @@ private:
     std::vector<std::pair<std::string, const char *>> duplicates_of_instruction;
     std::map<std::string, std::vector<Instruction>> instructions;
 
-    std::vector<std::pair<std::string, const char *>> undefined_back_references;
+    std::vector<std::pair<std::string, const char *>> back_references;
     std::vector<const char *> recovers_without_one_argument;
-    std::vector<std::set<std::string_view>> captures_stack{{}};
 
+    std::set<std::string_view> captures;
     std::set<std::string_view> captures_in_current_definition;
     bool enablePackratParsing = true;
 
@@ -9001,7 +9001,8 @@ private:
         cho(seq(g["Ignore"], g["IdentCont"], opt(g["Arguments"]), g["Spacing"],
                 npd(seq(opt(g["Parameters"]), g["LEFTARROW"]))),
             seq(g["OPEN"], g["Expression"], g["CLOSE"]),
-            seq(g["BeginTok"], g["Expression"], g["EndTok"]), g["CapScope"],
+            seq(g["BeginTok"], g["Expression"], g["EndTok"]),
+            seq(g["BeginCapScope"], g["Expression"], g["EndCapScope"]),
             seq(g["BeginCap"], g["Expression"], g["EndCap"]), g["BackRef"],
             g["DictionaryI"], g["LiteralI"], g["Dictionary"], g["Literal"],
             g["NegatedClassI"], g["NegatedClass"], g["ClassI"], g["Class"],
@@ -9078,8 +9079,6 @@ private:
                                 seq(g["Number"], g["COMMA"]), g["Number"],
                                 seq(g["COMMA"], g["Number"]));
     g["Number"] <= seq(oom(cls("0-9")), g["Spacing"]);
-
-    g["CapScope"] <= seq(g["BeginCapScope"], g["Expression"], g["EndCapScope"]);
 
     g["LEFTARROW"] <= seq(cho(lit("<-"), lit(u8(u8"←"))), g["Spacing"]);
     ~g["SLASH"] <= seq(chr('/'), g["Spacing"]);
@@ -9389,7 +9388,7 @@ private:
         const auto &name = std::any_cast<std::string_view>(vs[0]);
         auto ope = std::any_cast<std::shared_ptr<Ope>>(vs[1]);
 
-        data.captures_stack.back().insert(name);
+        data.captures.insert(name);
         data.captures_in_current_definition.insert(name);
 
         // The name is kept here, since the grammar text may be gone when
@@ -9560,18 +9559,6 @@ private:
       return n;
     };
 
-    g["CapScope"].enter = [](const Context & /*c*/, const char * /*s*/,
-                             size_t /*n*/, std::any &dt) {
-      auto &data = *std::any_cast<Data *>(dt);
-      data.captures_stack.emplace_back();
-    };
-    g["CapScope"].leave = [](const Context & /*c*/, const char * /*s*/,
-                             size_t /*n*/, size_t /*matchlen*/,
-                             std::any & /*value*/, std::any &dt) {
-      auto &data = *std::any_cast<Data *>(dt);
-      data.captures_stack.pop_back();
-    };
-
     g["AND"] = [](const SemanticValues &vs) { return *vs.sv().data(); };
     g["NOT"] = [](const SemanticValues &vs) { return *vs.sv().data(); };
     g["QUESTION"] = [](const SemanticValues &vs) { return *vs.sv().data(); };
@@ -9587,22 +9574,8 @@ private:
     g["BackRef"] = [](const SemanticValues &vs, std::any &dt) {
       auto &data = *std::any_cast<Data *>(dt);
 
-      // Undefined back reference check
-      {
-        auto found = false;
-        auto it = data.captures_stack.rbegin();
-        while (it != data.captures_stack.rend()) {
-          if (it->find(vs.token()) != it->end()) {
-            found = true;
-            break;
-          }
-          ++it;
-        }
-        if (!found) {
-          auto ptr = vs.token().data() - 1; // include '$' symbol
-          data.undefined_back_references.emplace_back(vs.token(), ptr);
-        }
-      }
+      auto ptr = vs.token().data() - 1; // include '$' symbol
+      data.back_references.emplace_back(vs.token(), ptr);
 
       // NOTE: Disable packrat parsing if a back reference is not defined in
       // captures in the current definition rule.
@@ -9784,11 +9757,11 @@ private:
     }
 
     // Check undefined back references
-    if (!data.undefined_back_references.empty()) {
-      for (const auto &[name, ptr] : data.undefined_back_references) {
+    for (const auto &[name, ptr] : data.back_references) {
+      if (!data.captures.count(name)) {
         log_at(log, s, ptr, "the back reference '" + name + "' is undefined.");
+        ret = false;
       }
-      ret = false;
     }
 
     for (auto ptr : data.recovers_without_one_argument) {

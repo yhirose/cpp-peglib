@@ -1058,6 +1058,21 @@ TEST(BackreferenceTest, Undefined_backreference_test) {
   EXPECT_FALSE(parser);
 }
 
+// Where the capture is written does not matter, only that the parse made it.
+TEST(BackreferenceTest, Backreference_to_a_capture_anywhere_in_the_grammar) {
+  for (auto grammar : {
+           "S <- A '-' $c  A <- $c<[ab]>",
+           "S <- M([ab]) '-' $c  M(x) <- $c<x>",
+           "S <- $(A B)  B <- '-' $c  A <- $c<[ab]>",
+           "S <- $($c<[ab]> B)  B <- '-' $c",
+       }) {
+    parser pg(grammar);
+    ASSERT_TRUE(!!pg) << grammar;
+    EXPECT_TRUE(pg.parse("a-a")) << grammar;
+    EXPECT_FALSE(pg.parse("a-b")) << grammar;
+  }
+}
+
 // A back reference whose capture the parse did not make fails with a message,
 // which is reported like any other: the first at the furthest position.
 TEST(BackreferenceTest, Uncaptured_backreference_message) {

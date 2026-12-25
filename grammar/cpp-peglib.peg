@@ -19,7 +19,7 @@ Primary <-
 	Ignore  IdentCont  Arguments?  Spacing  !(Parameters?  LEFTARROW)
 	/ OPEN  Expression  CLOSE
 	/ BeginTok  Expression  EndTok
-	/ CapScope
+	/ BeginCapScope  Expression  EndCapScope
 	/ BeginCap  Expression  EndCap
 	/ BackRef
 	/ DictionaryI
@@ -89,8 +89,6 @@ RepetitionRange <-
 	/ COMMA  Number
 
 Number <-  [0-9]+  Spacing
-
-CapScope <- BeginCapScope Expression EndCapScope
 
 LEFTARROW <-  ("<-" / "←")  Spacing
 
