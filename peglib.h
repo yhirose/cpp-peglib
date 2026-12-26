@@ -40,6 +40,7 @@
 #include <cstdlib>
 #endif
 #include <cstring>
+#include <forward_list>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -2196,11 +2197,13 @@ public:
   // is noted (notes_failures) notes none, so it is reused only where none
   // are noted either, and growing the rule again where they are replaces it.
   struct LRMemo {
+    RuleCall call;
     GrownMatch grown;
     size_t built_from;
     bool notes_failures;
   };
-  std::map<RuleCall, LRMemo> lr_memo;
+  // By position, where there are only a few
+  std::unordered_map<const char *, std::forward_list<LRMemo>> lr_memos;
 
   // The left-recursive rules growing their seeds, innermost last. A rule
   // parsed inside another starts at or after it, so the ones growing where
@@ -2212,8 +2215,6 @@ public:
     GrownMatch seed;
     // The innermost growth around this one whose seed its parse used.
     size_t built_from;
-    // The confirmed matches built from this seed.
-    std::vector<RuleCall> built;
   };
   std::vector<Growth> growing;
 
@@ -2230,13 +2231,6 @@ public:
       auto &built_from = growing[j].built_from;
       if (built_from == no_growth || built_from < i) { built_from = i; }
     }
-  }
-
-  void forget_built(size_t i) {
-    for (const auto &call : growing[i].built) {
-      lr_memo.erase(call);
-    }
-    growing[i].built.clear();
   }
 
   // The instances of the macros this parse calls: their bodies with the
@@ -7861,18 +7855,20 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
     use_seed(i);
     return;
   }
-  if (auto it = lr_memo.find(call);
-      it != lr_memo.end() && (it->second.notes_failures || !notes_failures())) {
-    const auto &m = it->second;
-    use_grown(m.grown);
-    if (m.built_from != no_growth) { use_seed(m.built_from); }
+  // The parse below removes neither the list nor what is found in it here.
+  auto &memos = lr_memos[a_s];
+  auto memo = std::find_if(memos.begin(), memos.end(),
+                           [&](const auto &m) { return m.call == call; });
+  if (memo != memos.end() && (memo->notes_failures || !notes_failures())) {
+    use_grown(memo->grown);
+    if (memo->built_from != no_growth) { use_seed(memo->built_from); }
     if (collects_expected_tokens()) { error_info.replay(call, token_rule()); }
     return;
   }
 
   assert(growing.empty() || growing.back().call.pos <= a_s);
   // The seed starts as a failure. Held by index: growing grows in the parse.
-  growing.push_back({call, GrownMatch(), no_growth, {}});
+  growing.push_back({call, GrownMatch(), no_growth});
   auto pop = scope_exit([&]() { growing.pop_back(); });
   auto i = growing.size() - 1;
 
@@ -7895,11 +7891,16 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
     return round;
   };
 
+  // The matches built from a seed start where it does.
+  auto forget_built = [&]() {
+    memos.remove_if([&](const auto &m) { return m.built_from == i; });
+  };
+
   parse_memoized(call, [&]() {
     growing[i].seed = parse_round();
     while (success(growing[i].seed.match.len)) {
       retain_ast(growing[i].seed.match.val);
-      forget_built(i);
+      forget_built();
       auto grown = parse_round();
       if (!success(grown.match.len) ||
           grown.match.len <= growing[i].seed.match.len) {
@@ -7907,14 +7908,17 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
       }
       growing[i].seed = std::move(grown);
     }
-    forget_built(i);
+    forget_built();
   });
   use_grown(growing[i].seed);
 
   // Confirmed, a failure too, so the rule is not seeded here again
-  auto built_from = growing[i].built_from;
-  lr_memo[call] = {std::move(growing[i].seed), built_from, notes_failures()};
-  if (built_from != no_growth) { growing[built_from].built.push_back(call); }
+  if (memo == memos.end()) {
+    memos.emplace_front();
+    memo = memos.begin();
+  }
+  *memo = {call, std::move(growing[i].seed), growing[i].built_from,
+           notes_failures()};
 }
 
 // Compute which rules packrat parsing memoizes: the rules that alternatives of
@@ -8203,7 +8207,7 @@ inline void Definition::select_packrat_rules() const {
     const auto &ws = whitespace.result;
 
     // The rules that can have a memo. A macro parses in its caller's scope,
-    // and a left-recursive rule keeps its matches in lr_memo instead, which
+    // and a left-recursive rule keeps its matches in lr_memos instead, which
     // counts as keeping a memo, except a macro's: its instances keep apart.
     std::vector<bool> memoizable(def_count, false);
     std::vector<bool> keeps_memo(def_count, false);
