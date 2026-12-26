@@ -425,6 +425,40 @@ TEST(PackratTest, Packrat_keeps_the_captures_of_a_retried_rule) {
   }
 }
 
+// Only the rules that capture or read a capture go without a memo, not Num.
+TEST(PackratTest, Back_reference_to_a_capture_of_another_rule) {
+  parser pg(R"(
+    S     <- Open Num ';' / Open Num Close
+    Open  <- '<' $tag<[a-z]> '>'
+    Close <- '</' $tag '>'
+    Num   <- [0-9]+
+  )");
+  ASSERT_TRUE(!!pg);
+  pg.enable_packrat_parsing();
+  pg["S"].collect_packrat_stats = true;
+
+  EXPECT_TRUE(pg.parse("<b>12</b>"));
+  EXPECT_LT(0u, pg["S"].packrat_stats_[pg["Num"].id].hits);
+  EXPECT_FALSE(pg.parse("<b>12</i>"));
+}
+
+// Ref is tried at the ':' after a different capture each time.
+TEST(PackratTest, Back_reference_is_read_again_after_another_capture) {
+  parser pg(R"(
+    S     <- Short 'b' Tail '!' / Long Tail
+    Short <- $c<'a'>
+    Long  <- $c<'ab'>
+    Tail  <- Ref '?' / Ref
+    Ref   <- ':' $c
+  )");
+  ASSERT_TRUE(!!pg);
+  pg.enable_packrat_parsing();
+
+  EXPECT_TRUE(pg.parse("ab:a!"));
+  EXPECT_TRUE(pg.parse("ab:ab"));
+  EXPECT_FALSE(pg.parse("ab:a"));
+}
+
 // Sig's cut commits the choice around it, in Func and in Stmt: once "fn" is
 // read, neither tries another alternative. A memo of Sig would not.
 TEST(PackratTest, Packrat_keeps_a_cut_that_commits_the_callers_choice) {

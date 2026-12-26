@@ -8862,7 +8862,6 @@ public:
   struct ParserContext {
     std::shared_ptr<Grammar> grammar;
     std::string start;
-    bool enablePackratParsing = false;
   };
 
   static ParserContext parse(const char *s, size_t n, const Rules &rules,
@@ -8929,8 +8928,6 @@ private:
     std::vector<const char *> recovers_without_one_argument;
 
     std::set<std::string_view> captures;
-    std::set<std::string_view> captures_in_current_definition;
-    bool enablePackratParsing = true;
 
     Data() : grammar(std::make_shared<Grammar>()) {}
   };
@@ -9208,12 +9205,6 @@ private:
       }
     };
 
-    g["Definition"].enter = [](const Context & /*c*/, const char * /*s*/,
-                               size_t /*n*/, std::any &dt) {
-      auto &data = *std::any_cast<Data *>(dt);
-      data.captures_in_current_definition.clear();
-    };
-
     g["Expression"] = [](const SemanticValues &vs) {
       if (vs.size() == 1) {
         return std::any_cast<std::shared_ptr<Ope>>(vs[0]);
@@ -9359,7 +9350,6 @@ private:
         auto ope = std::any_cast<std::shared_ptr<Ope>>(vs[1]);
 
         data.captures.insert(name);
-        data.captures_in_current_definition.insert(name);
 
         // The name is kept here, since the grammar text may be gone when
         // the grammar is used, and shared by the copies of this action.
@@ -9546,13 +9536,6 @@ private:
 
       auto ptr = vs.token().data() - 1; // include '$' symbol
       data.back_references.emplace_back(vs.token(), ptr);
-
-      // NOTE: Disable packrat parsing if a back reference is not defined in
-      // captures in the current definition rule.
-      if (data.captures_in_current_definition.find(vs.token()) ==
-          data.captures_in_current_definition.end()) {
-        data.enablePackratParsing = false;
-      }
 
       return bkr(vs.token_to_string());
     };
@@ -9873,7 +9856,7 @@ private:
     }
 
     finish_grammar(grammar, start_rule);
-    return {data.grammar, start, data.enablePackratParsing};
+    return {data.grammar, start};
   }
 
   bool detect_infiniteLoop(const Data &data, Definition &rule, const Log &log,
@@ -10522,7 +10505,6 @@ public:
         ParserGenerator::parse(s, n, rules, log_, start, enableLeftRecursion_);
     grammar_ = cxt.grammar;
     start_ = cxt.start;
-    enablePackratParsing_ = cxt.enablePackratParsing;
 #ifdef CPPPEGLIB_TEST
     // For the test suite: replace the grammar with the one its blob loads, so
     // every test also checks GrammarBlob. A grammar that a blob cannot hold
@@ -10578,14 +10560,6 @@ public:
     } catch (const std::exception &e) {
       if (log_) { log_(0, 0, e.what(), ""); }
       return false;
-    }
-    if (grammar_ != nullptr) {
-      // enablePackratParsing_ says whether the grammar allows packrat, which
-      // only a back reference to a capture in another rule forbids. Such a
-      // grammar holds a capture, which a blob cannot, so a blob always allows
-      // packrat. Whether packrat is on is the start rule's own flag, which the
-      // blob restores.
-      enablePackratParsing_ = true;
     }
     return grammar_ != nullptr;
   }
@@ -10687,9 +10661,7 @@ public:
   }
 
   void enable_packrat_parsing() {
-    with_start_rule([this](Definition &rule) {
-      rule.enablePackratParsing = enablePackratParsing_;
-    });
+    with_start_rule([](Definition &rule) { rule.enablePackratParsing = true; });
   }
 
   void enable_trace(TracerEnter tracer_enter, TracerLeave tracer_leave) {
@@ -10883,7 +10855,6 @@ private:
   std::shared_ptr<Grammar> grammar_;
   std::string start_;
   bool enableLeftRecursion_ = true;
-  bool enablePackratParsing_ = false;
   bool builds_ast_ = false; // enable_ast() was called
   Log log_;
   ErrorReporter error_reporter_;
