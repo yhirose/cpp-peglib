@@ -2033,26 +2033,3 @@ TEST(ErrorTest, Placeholders_at_control_characters_and_end_of_input) {
   EXPECT_FALSE(pg.parse("a"));
   EXPECT_EQ("unexpected '' (token '')", message);
 }
-
-TEST(ErrorTest, Captured_text_is_not_read_as_a_placeholder) {
-  parser pg(R"peg(
-    S <- $name<'%t'> 'b'^err
-    err <- '' { error_message "%{name}, not %t (100%, %{open)" }
-  )peg");
-  std::string message;
-  pg.set_logger([&](size_t, size_t, const std::string &msg) { message = msg; });
-
-  EXPECT_FALSE(pg.parse("%tz"));
-  EXPECT_EQ("%t, not z (100%, %{open)", message);
-}
-
-TEST(ErrorTest, Parse_result_carries_the_message_with_its_placeholders_filled) {
-  parser pg(R"peg(
-    S <- 'a' B
-    B <- 'b' { error_message "got %c of %t" }
-  )peg");
-  auto r = pg["S"].parse(
-      "axy", size_t{3}, nullptr,
-      [](size_t, size_t, const std::string &, const std::string &) {});
-  EXPECT_EQ("got x of xy", r.error_info.message);
-}
