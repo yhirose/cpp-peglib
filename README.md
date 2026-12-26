@@ -628,6 +628,8 @@ Digit  <- [0-9]
 Letter <- [a-z]
 ```
 
+With rules that are left-recursive through each other, though, what one matches can depend on which of them is tried first at a position, and it can miss a longer match. Where that matters, let one rule recur on itself, as in `Postfix <- Postfix '(' ')' / Postfix '.' Name / Name`, instead of giving each form a rule that calls the others.
+
 A plain macro is transparent to semantic values, but a left-recursive one forms its own scope: an action attached to it fires and its node appears in the AST, exactly as for the equivalent non-macro rule.
 
 Whether a macro is left recursive is decided from its body alone, taking its parameters to consume input. Left recursion that only its arguments bring, as `E` brings to `Pair(E, T)` with `E <- Pair(E, T) / T` and `Pair(A, B) <- A '+' B`, leaves it transparent. Such an instantiation, entered again where it is being parsed, fails there instead of growing a seed: `S <- Pair(E, T)` matches `1+2` but not `1+2+3`, which the equivalent non-macro rules match. A result there depends on what is being parsed around it, so once a rule or an instantiation is entered again where it is being parsed, packrat parsing stops for the rest of that parse.

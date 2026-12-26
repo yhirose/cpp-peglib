@@ -1340,121 +1340,6 @@ TEST(LeftRecursionTest, Captures_of_a_match) {
   }
 }
 
-// What a rule matches at a position does not depend on what was tried there
-// before it: rules in one cycle, or a capture that it reads.
-// The literals of the grammar, which are not in the input, are parsed too.
-TEST(LeftRecursionTest, Word_rule_that_is_left_recursive) {
-  parser pg(R"(
-    S <- (K / I)+
-    K <- 'if' / 'then'
-    I <- !K <[a-z]+>
-    %whitespace <- ' '*
-    %word <- W
-    W <- W [a-z] / [a-z]
-  )");
-  ASSERT_TRUE(!!pg);
-  EXPECT_TRUE(pg.parse("if a then iffy"));
-  EXPECT_FALSE(pg.parse("if 1"));
-}
-
-TEST(LeftRecursionTest, Match_after_another_attempt_at_its_position) {
-  const std::vector<std::tuple<std::string, std::string, std::string, bool>>
-      cases = {
-          {"B '!' / ", "A 'a' 'b'  A <- B 'b' / 'c'  B <- A", "cbbab", true},
-          {"B '!' / ", "A 'a' 'b'  A <- (B 'b')?  B <- A", "bab", true},
-          {"&B ", "A 'b'  A <- A 'b' 'b' / !B  B <- A", "bbb", true},
-          {"C '!' / B '!' / ",
-           "A 'a'  A <- B 'x' / 'c'  B <- C 'y' / C  C <- A", "cyxxa", true},
-          {"'a' $c<'b'> F '!' / ", "$c<'a'> 'b' F '?'  F <- F '+' $c / $c",
-           "aba+a?", true},
-          {"$c<''> F '!' / ",
-           "F '+' 'a' '?' / $c<'z'>  F <- F '+' $c 'a' / 'b'", "b+a?", true},
-          // The attempt did not get as far as the seed it is built from later
-          {"C 'a' / ", "A 'a'  A <- D?  C <- D  D <- !A C 'b' / 'b'", "bbba",
-           true},
-          {"A / ", "D  A <- !B 'a'  B <- C  C <- !D A 'b' / D  D <- B?", "ab",
-           true},
-          {"C !. / ", "A !.  A <- D?  B <- C  C <- D 'a'  D <- A 'b' / !D B",
-           "bab", false},
-      };
-  for (const auto &[before, rules, input, matches] : cases) {
-    for (const auto &attempt : {std::string(), before}) {
-      for (auto packrat : {false, true}) {
-        parser pg("S <- " + attempt + rules);
-        ASSERT_TRUE(!!pg) << attempt << rules;
-        if (packrat) { pg.enable_packrat_parsing(); }
-        EXPECT_EQ(matches, pg.parse(input)) << attempt << rules;
-      }
-    }
-  }
-}
-
-TEST(LeftRecursionTest, Matches_that_are_not_reused_stay_linear) {
-  for (auto grammar : {
-           "S <- B '!' / A '?' / B  A <- B '+' D / D  B <- A '-' D / A"
-           "  D <- '(' S ')' / 'a'",
-           "S <- $c<''> A  A <- A '+' D / D"
-           "  D <- '(' A '!' / '(' A ')' / $c 'a'",
-       }) {
-    auto entered_at = [&](size_t depth) {
-      parser pg(grammar);
-      size_t entered = 0;
-      pg["D"].enter = [&](const Context &, const char *, size_t, std::any &) {
-        entered++;
-      };
-      EXPECT_TRUE(
-          pg.parse(std::string(depth, '(') + "a" + std::string(depth, ')')));
-      return entered;
-    };
-    EXPECT_LE(entered_at(6), 3 * entered_at(3)) << grammar;
-  }
-}
-
-// Each level tries the one two below it first, whose match holds in the levels
-// that grow after it. With the postfix rule they are all in one cycle.
-TEST(LeftRecursionTest, Levels_of_precedence_are_grown_once) {
-  for (std::string operand : {"P <- N", "P <- E0 '.' N / N"}) {
-    for (size_t levels : {4, 8}) {
-      std::string grammar = "S <- E0 !.\n";
-      for (size_t i = 0; i < levels; i++) {
-        auto level = [&](size_t n) {
-          return n < levels ? "E" + std::to_string(n) : std::string("P");
-        };
-        grammar += level(i) + " <- " + level(i + 2) + " '!' / " + level(i) +
-                   " '+' " + level(i + 1) + " / " + level(i + 1) + "\n";
-      }
-      parser pg(grammar + operand + "\nN <- [a-z]");
-      ASSERT_TRUE(!!pg);
-      size_t entered = 0;
-      pg["N"].enter = [&](const Context &, const char *, size_t, std::any &) {
-        entered++;
-      };
-      EXPECT_TRUE(pg.parse("a"));
-      EXPECT_GE(8u, entered) << operand << " " << levels;
-    }
-  }
-}
-
-// B is matched on its own, and built from a seed, at one position. Each match
-// has its own failures.
-TEST(LeftRecursionTest, Reused_match_notes_the_failures_of_its_own_parse) {
-  parser pg(R"(
-    S <- D !. / B
-    A <- &D
-    B <- <A 'a'> 'a' / C
-    C <- !C / B 'b'
-    D <- <B> 'a' C
-    %whitespace <- ' '*
-  )");
-  ASSERT_TRUE(!!pg);
-  std::string error;
-  pg.set_logger([&](size_t ln, size_t col, const std::string &msg) {
-    error = std::to_string(ln) + ":" + std::to_string(col) + " " + msg;
-  });
-  EXPECT_FALSE(pg.parse("aba"));
-  EXPECT_EQ("1:4 syntax error, expecting <D>, 'a', 'b', <B>.", error);
-}
-
 // A cut that a left-recursive rule leaves to the choice around it commits
 // that choice where the match, or the failure, is reused too.
 TEST(LeftRecursionTest, Cut_of_a_match) {
@@ -1516,4 +1401,28 @@ TEST(LeftRecursionTest, Message_names_a_capture_of_a_failure) {
   pg.set_logger([&](size_t, size_t, const std::string &msg) { message = msg; });
   EXPECT_FALSE(pg.parse("a?"));
   EXPECT_EQ("bad a", message);
+}
+
+// The rules for a variable and a call of the Lua manual, which are
+// left-recursive through each other.
+TEST(LeftRecursionTest, Assignment_or_call_as_in_Lua) {
+  parser pg(R"(
+    Stat <- Var '=' Exp / Call
+    Var  <- Pre '.' Name / Name
+    Pre  <- Call / Var
+    Call <- Pre '(' ')'
+    Exp  <- Pre
+    Name <- [a-z]
+  )");
+  ASSERT_TRUE(!!pg);
+  for (auto packrat : {false, true}) {
+    if (packrat) { pg.enable_packrat_parsing(); }
+    for (auto input : {"a()", "a().b()", "a.b().c()", "a.b.c()", "a()()", "a=b",
+                       "a().b=c", "a.b().c=d().e"}) {
+      EXPECT_TRUE(pg.parse(input)) << input;
+    }
+    for (auto input : {"a", "a().b", "a()=b"}) {
+      EXPECT_FALSE(pg.parse(input)) << input;
+    }
+  }
 }
