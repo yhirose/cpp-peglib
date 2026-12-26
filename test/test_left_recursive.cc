@@ -2,8 +2,6 @@
 #include <peglib.h>
 #include <stdexcept>
 #include <string>
-#include <tuple>
-#include <vector>
 
 using namespace peg;
 
@@ -1309,54 +1307,6 @@ TEST(LeftRecursionTest, Reused_match_notes_its_failures_again) {
     EXPECT_FALSE(pg.parse("1+q")) << packrat;
     EXPECT_EQ("1:3 syntax error, unexpected 'q', expecting <N>, <T>.", error)
         << packrat;
-  }
-}
-
-// What a match of a left-recursive rule captured is there for a back reference
-// after it, once, however often the match was grown or reused.
-TEST(LeftRecursionTest, Captures_of_a_match) {
-  const std::vector<std::tuple<std::string, std::string, bool>> cases = {
-      // Only grown
-      {"S <- E '-' $c", "a+b-b", true},
-      {"S <- E '-' $c", "a+b-a", false},
-      // Reused at the same position
-      {"S <- E '!' / E '-' $c", "a-a", true},
-      {"S <- E '!' / E '-' $c", "a+b-b", true},
-      {"S <- E '!' / E '-' $c", "a+b-a", false},
-      {"S <- &E E '-' $c", "a+b-b", true},
-      {"S <- P '!' / P '-' $c  P <- P '*' E / E", "a+b*b+a-a", true},
-      {"S <- P '!' / P '-' $c  P <- P '*' E / E", "a+b*b+a-b", false},
-      // Not left behind by one that is dropped
-      {"S <- $c<'x'> (E '!' / 'a' '-' $c)", "xa-x", true},
-      {"S <- $c<'x'> $(E) '-' $c", "xa+b-x", true},
-  };
-  for (const auto &[rules, input, matches] : cases) {
-    for (auto packrat : {false, true}) {
-      parser pg(rules + "  E <- E '+' T / T  T <- $c<[ab]>");
-      ASSERT_TRUE(!!pg) << rules;
-      if (packrat) { pg.enable_packrat_parsing(); }
-      EXPECT_EQ(matches, pg.parse(input)) << rules << " " << input;
-    }
-  }
-}
-
-// A cut that a left-recursive rule leaves to the choice around it commits
-// that choice where the match, or the failure, is reused too.
-TEST(LeftRecursionTest, Cut_of_a_match) {
-  const std::vector<std::tuple<std::string, std::string, bool>> cases = {
-      {"S <- &K (K '!' / 'k' '?')  K <- (K 'x' / 'k') ↑", "k!", true},
-      {"S <- &K (K '!' / 'k' '?')  K <- (K 'x' / 'k') ↑", "k?", false},
-      {"S <- (K / 'k' '#') / (K / 'k' '?') / 'k' '%'"
-       "  K <- (K 'x' / 'k') ↑ 'z'",
-       "k?", false},
-      {"S <- (K / 'k' '#') / (K / 'k' '?') / 'k' '%'"
-       "  K <- (K 'x' / 'k') ↑ 'z'",
-       "k%", true},
-  };
-  for (const auto &[grammar, input, matches] : cases) {
-    parser pg(grammar);
-    ASSERT_TRUE(!!pg) << grammar;
-    EXPECT_EQ(matches, pg.parse(input)) << grammar << " " << input;
   }
 }
 

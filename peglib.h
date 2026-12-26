@@ -1985,24 +1985,7 @@ public:
 
   std::shared_ptr<Ope> wordOpe;
 
-  // The names, and the captured texts in the input
-  using Captures = std::vector<std::pair<std::string_view, std::string_view>>;
-  Captures capture_entries;
-
-  // Takes the captures made since there were `count`: the last of each name,
-  // which is all that a back reference can read.
-  Captures take_captures(size_t count) {
-    Captures taken;
-    while (capture_entries.size() > count) {
-      auto &entry = capture_entries.back();
-      if (std::none_of(taken.begin(), taken.end(),
-                       [&](const auto &x) { return x.first == entry.first; })) {
-        taken.push_back(std::move(entry));
-      }
-      capture_entries.pop_back();
-    }
-    return taken;
-  }
+  std::vector<std::pair<std::string_view, std::string>> capture_entries;
 
   // The whitespace skipped last, rolled back with the match it was skipped in
   std::string_view last_skip;
@@ -2025,9 +2008,7 @@ public:
   const bool has_cut;
   // Not std::vector<bool>: GCC 12 to 14 drop its pop_back from a scope_exit
   // on the path an exception takes.
-  // The first mark is of the cuts made in no choice, which commit nothing here.
   std::vector<char> cut_stack;
-  bool in_choice() const { return cut_stack.size() > 1; }
 
   const size_t def_count;
   const StartRuleAnalysis *const analysis;
@@ -2138,15 +2119,7 @@ public:
     size_t len = kFail;
     std::any val;
     std::string_view token;
-  };
-
-  // The match of a left-recursive rule, or its failure, with what else its
-  // parse does to the parse around it, which every use of it does.
-  struct GrownMatch {
-    RuleMatch match;
-    std::string_view skip; // skip_at_end
-    Captures captures;
-    bool cuts = false; // the choice around the match
+    std::string_view skip; // Of a left-recursive rule: see skip_at_end
   };
 
   // Left recursion support
@@ -2198,7 +2171,7 @@ public:
   // are noted either, and growing the rule again where they are replaces it.
   struct LRMemo {
     RuleCall call;
-    GrownMatch grown;
+    RuleMatch match;
     size_t built_from;
     bool notes_failures;
   };
@@ -2212,7 +2185,7 @@ public:
   // of left-recursive rules are taken to be built from a seed.
   struct Growth {
     RuleCall call;
-    GrownMatch seed;
+    RuleMatch seed;
     // The innermost growth around this one whose seed its parse used.
     size_t built_from;
   };
@@ -2498,7 +2471,7 @@ public:
           std::any trace_data, bool verbose_trace, Log log,
           ErrorReporter error_reporter = nullptr)
       : path(path), s(s), l(l), whitespaceOpe(whitespaceOpe), wordOpe(wordOpe),
-        has_cut(analysis ? analysis->has_cut : true), cut_stack(has_cut, false),
+        has_cut(analysis ? analysis->has_cut : true),
         def_count(analysis ? analysis->rules_by_id.size() : 0),
         analysis(analysis), analysis_serial(analysis ? analysis->serial : 0),
         enablePackratParsing(enablePackratParsing),
@@ -2537,7 +2510,7 @@ public:
     }
     keep_frames_spare();
     assert(!value_stack_size);
-    assert(cut_stack.size() == size_t(has_cut));
+    assert(cut_stack.empty());
   }
 
   Context(const Context &) = delete;
@@ -2588,7 +2561,7 @@ public:
   }
 
   // The text of the latest capture of `name`, or null
-  const std::string_view *find_capture(std::string_view name) const {
+  const std::string *find_capture(std::string_view name) const {
     for (auto it = capture_entries.rbegin(); it != capture_entries.rend();
          ++it) {
       if (it->first == name) { return &it->second; }
@@ -3215,7 +3188,9 @@ private:
 
       c.rollback(vs, snap);
 
-      if (!Listed && c.in_choice() && c.cut_stack.back()) { return len; }
+      if (!Listed && c.has_cut && !c.cut_stack.empty() && c.cut_stack.back()) {
+        return len;
+      }
     }
 
     if (reports) { note_skipped(skipped_from, opes_.size(), s, c); }
@@ -6326,6 +6301,7 @@ Holder::parse_general(const char *s, size_t n, SemanticValues &vs, Context &c,
 
   if (outer_->is_left_recursive) {
     c.reuse_or_grow(s, *this, match, do_parse);
+    c.use_skip(match.skip);
   } else {
     c.reuse_or_parse(s, *outer_, has_id, vs.holds_rule_tokens_, match,
                      do_parse);
@@ -6611,9 +6587,9 @@ inline size_t BackReference::parse_core(const char *s, size_t n,
     std::once_flag init_is_word;
     auto is_word = false;
     static const std::string empty;
-    // The copy of the captured text does not outlive this call.
-    return parse_literal(s, n, vs, c, dt, std::string(*lit), init_is_word,
-                         is_word, false, empty, true);
+    // The captured text does not outlive its capture.
+    return parse_literal(s, n, vs, c, dt, *lit, init_is_word, is_word, false,
+                         empty, true);
   }
 
   c.give_message(s, s, c.error_info.mark(), [&] {
@@ -7837,21 +7813,8 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
                                    RuleMatch &match, T parse) {
   auto call = call_of(rule, a_s);
 
-  auto use_match = [&](const GrownMatch &grown) {
-    match = grown.match;
-    use_skip(grown.skip);
-    capture_entries.insert(capture_entries.end(), grown.captures.begin(),
-                           grown.captures.end());
-  };
-  // A cut commits the choice around the match only once it has grown: a seed
-  // is still to be tried with the other alternatives of its rule.
-  auto use_grown = [&](const GrownMatch &grown) {
-    use_match(grown);
-    if (grown.cuts) { cut_stack.back() = true; }
-  };
-
   if (auto i = growth_of(call); i != no_growth) {
-    use_match(growing[i].seed);
+    match = growing[i].seed;
     use_seed(i);
     return;
   }
@@ -7860,7 +7823,7 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
   auto memo = std::find_if(memos.begin(), memos.end(),
                            [&](const auto &m) { return m.call == call; });
   if (memo != memos.end() && (memo->notes_failures || !notes_failures())) {
-    use_grown(memo->grown);
+    match = memo->match;
     if (memo->built_from != no_growth) { use_seed(memo->built_from); }
     if (collects_expected_tokens()) { error_info.replay(call, token_rule()); }
     return;
@@ -7868,27 +7831,15 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
 
   assert(growing.empty() || growing.back().call.pos <= a_s);
   // The seed starts as a failure. Held by index: growing grows in the parse.
-  growing.push_back({call, GrownMatch(), no_growth});
+  growing.push_back({call, RuleMatch(), no_growth});
   auto pop = scope_exit([&]() { growing.pop_back(); });
   auto i = growing.size() - 1;
 
-  // Every round starts at a_s, with the whitespace that was skipped before it,
-  // and leaves nothing behind but what it returns.
-  auto parse_round = [&, skip_before = last_skip,
-                      captured_before = capture_entries.size()]() {
-    GrownMatch round;
-    {
-      auto cuts = contain_cuts();
-      if (has_cut) { cut_stack.back() = false; }
-      parse(round.match);
-      round.cuts = has_cut && cut_stack.back();
-    }
-    round.captures = take_captures(captured_before);
-    if (success(round.match.len)) {
-      round.skip = skip_at_end(a_s, round.match.len);
-    }
+  // Every round starts at a_s, with the whitespace that was skipped before it.
+  auto parse_round = [&, skip_before = last_skip](RuleMatch &round) {
+    parse(round);
+    if (success(round.len)) { round.skip = skip_at_end(a_s, round.len); }
     last_skip = skip_before;
-    return round;
   };
 
   // The matches built from a seed start where it does.
@@ -7897,20 +7848,22 @@ inline void Context::reuse_or_grow(const char *a_s, const Holder &rule,
   };
 
   parse_memoized(call, [&]() {
-    growing[i].seed = parse_round();
-    while (success(growing[i].seed.match.len)) {
-      retain_ast(growing[i].seed.match.val);
-      forget_built();
-      auto grown = parse_round();
-      if (!success(grown.match.len) ||
-          grown.match.len <= growing[i].seed.match.len) {
-        break;
+    parse_round(match);
+    if (success(match.len)) {
+      retain_ast(match.val);
+      growing[i].seed = std::move(match);
+      while (true) {
+        forget_built();
+        RuleMatch grown;
+        parse_round(grown);
+        if (!success(grown.len) || grown.len <= growing[i].seed.len) { break; }
+        retain_ast(grown.val);
+        growing[i].seed = std::move(grown);
       }
-      growing[i].seed = std::move(grown);
+      match = growing[i].seed;
     }
     forget_built();
   });
-  use_grown(growing[i].seed);
 
   // Confirmed, a failure too, so the rule is not seeded here again
   if (memo == memos.end()) {
@@ -9446,7 +9399,7 @@ private:
         // the grammar is used, and shared by the copies of this action.
         return cap(ope, [name = std::make_shared<const std::string>(name)](
                             const char *a_s, size_t a_n, Context &c) {
-          c.capture_entries.emplace_back(*name, std::string_view(a_s, a_n));
+          c.capture_entries.emplace_back(*name, std::string(a_s, a_n));
         });
       }
       default: {
