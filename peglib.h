@@ -9628,9 +9628,11 @@ private:
 
     try {
       auto &seq = dynamic_cast<Sequence &>(*rule.get_core_operator());
+      if (seq.opes_.size() != 2) { return cannot_apply(); }
       auto atom = seq.opes_[0];
       auto &rep = dynamic_cast<Repetition &>(*seq.opes_[1]);
       auto &seq1 = dynamic_cast<Sequence &>(*rep.ope_);
+      if (seq1.opes_.size() != 2) { return cannot_apply(); }
       auto binop = seq1.opes_[0];
       auto atom1 = seq1.opes_[1];
 

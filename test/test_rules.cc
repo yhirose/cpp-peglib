@@ -671,6 +671,22 @@ TEST(PrecedenceTest, Precedence_climbing_error3) {
   EXPECT_FALSE(ret);
 }
 
+TEST(PrecedenceTest, Precedence_climbing_error4) {
+  // Nothing may stand beside the list, or beside the pair it repeats.
+  for (std::string body : {"A (O A)* 'x'", "A (O A 'x')*"}) {
+    parser pg;
+    std::string message;
+    pg.set_logger(
+        [&](size_t, size_t, const std::string &msg) { message = msg; });
+    EXPECT_FALSE(pg.load_grammar("S <- " + body +
+                                 " { precedence L + }\n"
+                                 "A <- [0-9]\n"
+                                 "O <- '+'"))
+        << body;
+    EXPECT_EQ("'precedence' instruction cannot be applied to 'S'.", message);
+  }
+}
+
 TEST(PrecedenceTest, Precedence_climbing_followed_by_another_instruction) {
   // The operators end at the separator, unless it is quoted.
   for (std::string precedence : {"L +; ", "L + ; ", "L + ';'; "}) {
