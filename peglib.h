@@ -7,8 +7,8 @@
 
 #pragma once
 
-#define CPPPEGLIB_VERSION "1.31.0"
-#define CPPPEGLIB_VERSION_NUM "0x011f00"
+#define CPPPEGLIB_VERSION "1.32.0"
+#define CPPPEGLIB_VERSION_NUM "0x012000"
 
 /*
  * Configuration
